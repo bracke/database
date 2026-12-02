@@ -63,6 +63,18 @@ jobs:
         # tests/config/tests_config.gpr that tests.gpr withs; alr build here does.
         working-directory: database/tests
         run: alr --non-interactive build
+      - name: Cache GNATprove proof results
+        # check_all runs gnatprove with --memcached-server=file:obj/gnatprove-cache,
+        # which keeps every proved result there (its clean steps leave that folder
+        # alone). The key changes per commit so each run saves its fresh results;
+        # restore-keys brings back the latest earlier entry, so only the checks a
+        # commit touched are proved again.
+        uses: actions/cache@v6
+        with:
+          path: database/obj/gnatprove-cache
+          key: ${{ runner.os }}-gnatprove-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-gnatprove-
       - name: Run check_all
         # Build, AUnit tests, database_inspect smokes, examples, GNATdoc, and the
         # 13 SPARK proofs (a real gate: --checks-as-errors=on).

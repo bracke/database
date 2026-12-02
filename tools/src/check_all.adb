@@ -159,11 +159,42 @@ procedure Check_All is
       end if;
    end Run_Expect_Output;
 
+   --  GNATprove's file-based proof cache; see Prove below.
+   Proof_Cache : constant String := Root & "/obj/gnatprove-cache";
+
    procedure Clean_Generated_Artifacts is
       procedure Delete (Relative_Path : String) is
       begin
          Project_Tools.Files.Delete_Tree (Root & "/" & Relative_Path);
       end Delete;
+
+      --  Everything under obj/ except the proof cache, whose entries are keyed
+      --  by the checks themselves and so cannot go stale; keeping it is what
+      --  lets a run, and CI's restored copy, skip the checks already proved.
+      procedure Delete_Obj_Keeping_Proof_Cache is
+         Obj    : constant String := Root & "/obj";
+         Search : Ada.Directories.Search_Type;
+         Item   : Ada.Directories.Directory_Entry_Type;
+      begin
+         if not Ada.Directories.Exists (Obj)
+           or else Ada.Directories.Kind (Obj) /= Ada.Directories.Directory
+         then
+            Delete ("obj");
+            return;
+         end if;
+         Ada.Directories.Start_Search (Search, Obj, "");
+         while Ada.Directories.More_Entries (Search) loop
+            Ada.Directories.Get_Next_Entry (Search, Item);
+            declare
+               Name : constant String := Ada.Directories.Simple_Name (Item);
+            begin
+               if Name /= "." and then Name /= ".." and then Name /= "gnatprove-cache" then
+                  Project_Tools.Files.Delete_Tree (Ada.Directories.Full_Name (Item));
+               end if;
+            end;
+         end loop;
+         Ada.Directories.End_Search (Search);
+      end Delete_Obj_Keeping_Proof_Cache;
 
       procedure Delete_Test_Files (Name_Pattern : String) is
          Search      : Ada.Directories.Search_Type;
@@ -193,7 +224,7 @@ procedure Check_All is
             raise;
       end Delete_Test_Files;
    begin
-      Delete ("obj");
+      Delete_Obj_Keeping_Proof_Cache;
       Delete ("lib");
       if not Strict_Proofs then
          Delete ("gnatprove");
@@ -489,6 +520,27 @@ procedure Check_All is
       end if;
    end Check_Static_Release_Surface;
 
+   --  One SPARK proof (a real gate: --checks-as-errors=on), with the speed
+   --  switches. -j0 uses every core (gnatprove defaults to one). Z3 goes
+   --  first: it settles the nonlinear-arithmetic checks CVC5 can spend
+   --  thousands of steps on, and CVC5 still follows for the rest; Alt-Ergo
+   --  stays last, where its fast failures cost nothing.
+   --  --memcached-server=file:<dir> (no server involved) keeps every proved
+   --  result in obj/gnatprove-cache and reuses it on later runs, so after an
+   --  edit only the touched checks are proved again; CI saves and restores
+   --  that folder between runs. The path must be absolute and must exist.
+   procedure Prove (Label : String; Project : String) is
+   begin
+      Ada.Directories.Create_Path (Proof_Cache);
+      Run
+        (Label, Root, Alr,
+         [new String'("exec"), new String'("--"), new String'("gnatprove"),
+          new String'("-P"), new String'(Project),
+          new String'("--level=2"), new String'("--checks-as-errors=on"),
+          new String'("-j0"), new String'("--prover=z3,cvc5,altergo"),
+          new String'("--memcached-server=file:" & Proof_Cache)]);
+   end Prove;
+
 begin
    Require_Command ("alr", Alr);
    Require_Command ("env", Env);
@@ -625,71 +677,19 @@ begin
       [new String'("exec"), new String'("--"), new String'("gnatdoc"),
        new String'("-P"), new String'("database.gpr"),
        new String'("-O"), new String'("/tmp/database_gnatdoc")]);
-   Run
-     ("SPARK checksums proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_checksums.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK log sequence proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_log_sequence.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK WAL frame parser proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_wal_frame_parser.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK WAL payload rules proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_wal_payload_rules.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK page parser proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_page_parser.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK record serializer proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_record_serializer.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK catalog rules proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_catalog_rules.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK versioning proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_versioning.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK transaction state rules proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_transaction_state_rules.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK visibility rules proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_visibility_rules.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK free-list proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_free_list_manager.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK table heap layout proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_table_heap_layout.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
-   Run
-     ("SPARK B+ tree invariant proof", Root, Alr,
-      [new String'("exec"), new String'("--"), new String'("gnatprove"),
-       new String'("-P"), new String'("spark_btree_invariants.gpr"),
-       new String'("--level=2"), new String'("--checks-as-errors=on")]);
+   Prove ("SPARK checksums proof", "spark_checksums.gpr");
+   Prove ("SPARK log sequence proof", "spark_log_sequence.gpr");
+   Prove ("SPARK WAL frame parser proof", "spark_wal_frame_parser.gpr");
+   Prove ("SPARK WAL payload rules proof", "spark_wal_payload_rules.gpr");
+   Prove ("SPARK page parser proof", "spark_page_parser.gpr");
+   Prove ("SPARK record serializer proof", "spark_record_serializer.gpr");
+   Prove ("SPARK catalog rules proof", "spark_catalog_rules.gpr");
+   Prove ("SPARK versioning proof", "spark_versioning.gpr");
+   Prove ("SPARK transaction state rules proof", "spark_transaction_state_rules.gpr");
+   Prove ("SPARK visibility rules proof", "spark_visibility_rules.gpr");
+   Prove ("SPARK free-list proof", "spark_free_list_manager.gpr");
+   Prove ("SPARK table heap layout proof", "spark_table_heap_layout.gpr");
+   Prove ("SPARK B+ tree invariant proof", "spark_btree_invariants.gpr");
 
    Clean_Generated_Artifacts;
 

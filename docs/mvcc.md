@@ -16,6 +16,15 @@ Rows are represented as versions. A row version has metadata describing the crea
 
 The centralized visibility predicate is `Database.Visibility.Is_Visible`.
 
+Transaction lifecycle identities include the owning handle namespace. Two databases can retain the same
+historical transaction number without sharing visibility state. WAL replay restores committed identities
+only in that database's namespace; closing a handle clears its namespace after the exclusive close lock
+is acquired. Equal commit versions from different owners retain separate reclamation entries.
+
+A successful read-only commit removes its lifecycle entry because it created no row versions. Repeating
+that commit remains idempotent and does not change another handle's active transactions. Snapshot
+tracking remains conservative across handles: reclamation waits for the oldest active snapshot.
+
 ## Snapshot semantics
 
 A transaction sees:
@@ -79,7 +88,7 @@ WAL is the durability mechanism. Version metadata is logged with the pages that 
 
 The MVCC implementation uses transaction-lifecycle tracking in `Database.MVCC`
 so in-memory row versions created or deleted by rolled-back transactions remain
-invisible even after later unrelated commits advance the global commit version.
+invisible even after later unrelated commits advance the database commit version.
 Persistent indexes are treated as candidate locators: primary and secondary
 index entries may reference multiple older row versions, and table
 operations perform a heap visibility check after index lookup before returning

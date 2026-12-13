@@ -12,6 +12,7 @@ with Database.Tables;
 with Database.Transactions;
 with Database.Types;
 with Database.Values;
+with Database.Versioning;
 
 package body MVCC_Tests is
    use AUnit.Assertions;
@@ -430,6 +431,76 @@ package body MVCC_Tests is
       Database.Close (DB);
    end Lifecycle_Map_Bounded_Under_Aborts;
 
+   procedure Committed_Readers_Release_Lifecycle
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      DB      : Database.Handle;
+      Other   : Database.Handle;
+      Reader  : Database.Transactions.Transaction;
+      Writer  : Database.Transactions.Transaction;
+      R       : Database.Status.Result;
+      Before  : constant Natural := Database.MVCC.Tracked_Transaction_Count;
+      Read_Id : Database.Versioning.Transaction_Id;
+      use type Database.MVCC.Transaction_Lifecycle;
+   begin
+      Database.Open_In_Memory (DB);
+      Database.Open_In_Memory (Other);
+      Database.Transactions.Begin_Write (Other, Writer);
+      for Index in 1 .. 100 loop
+         Database.Transactions.Begin_Read (DB, Reader);
+         Read_Id := Database.Transactions.Id (Reader);
+         Assert (Database.MVCC.Lifecycle
+           (Read_Id, Database.Transactions.Visibility_Scope (Reader)) = Database.MVCC.Active,
+                 "an active reader lost its lifecycle entry");
+         R := Database.Transactions.Commit (Reader);
+         Assert (Database.Status.Is_Ok (R), "reader commit failed");
+         Assert (Database.MVCC.Lifecycle
+           (Read_Id, Database.Transactions.Visibility_Scope (Reader)) = Database.MVCC.Unknown,
+                 "a committed reader remains active in the lifecycle map");
+         R := Database.Transactions.Commit (Reader);
+         Assert (Database.Status.Is_Ok (R), "reader commit replay failed");
+         Assert (Database.MVCC.Lifecycle
+           (Database.Transactions.Id (Writer), Database.Transactions.Visibility_Scope (Writer)) = Database.MVCC.Active,
+                 "committing a reader changed another database's active writer");
+      end loop;
+      Assert (Database.MVCC.Tracked_Transaction_Count <= Before + 1,
+              "completed readers accumulated lifecycle entries");
+      R := Database.Transactions.Rollback (Writer);
+      Assert (Database.Status.Is_Ok (R), "other writer rollback failed");
+      Database.Close (Other);
+      Database.Close (DB);
+   end Committed_Readers_Release_Lifecycle;
+
+   procedure Equal_Versions_Keep_Separate_Owners
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      First_Scope : constant Natural := Natural'Last - 1;
+      Second_Scope : constant Natural := Natural'Last;
+      Before : constant Natural := Database.MVCC.Tracked_Transaction_Count;
+      use type Database.MVCC.Transaction_Lifecycle;
+   begin
+      Database.MVCC.Register_Snapshot (1);
+      Database.MVCC.Mark_Committed (41, 5, First_Scope);
+      Database.MVCC.Mark_Committed (42, 5, First_Scope);
+      Database.MVCC.Register_Transaction (41, Second_Scope);
+      Assert (Database.MVCC.Lifecycle (41, First_Scope) = Database.MVCC.Committed,
+              "another namespace replaced a committed lifecycle");
+      Assert (Database.MVCC.Lifecycle (41, Second_Scope) = Database.MVCC.Active,
+              "another namespace replaced an active lifecycle");
+      Database.MVCC.Release_Snapshot (1);
+      Assert (Database.MVCC.Lifecycle (41, First_Scope) = Database.MVCC.Unknown and then
+              Database.MVCC.Lifecycle (42, First_Scope) = Database.MVCC.Unknown,
+              "equal commit versions lost a settled transaction during reclamation");
+      Database.MVCC.Forget_Scope (First_Scope);
+      Assert (Database.MVCC.Lifecycle (41, Second_Scope) = Database.MVCC.Active,
+              "closing one namespace removed another namespace's active transaction");
+      Database.MVCC.Forget_Scope (Second_Scope);
+      Assert (Database.MVCC.Tracked_Transaction_Count <= Before,
+              "scoped lifecycle entries survived final reclamation");
+   end Equal_Versions_Keep_Separate_Owners;
+
    overriding
    procedure Register_Tests (T : in out Case_Type) is
       use AUnit.Test_Cases.Registration;
@@ -470,5 +541,12 @@ package body MVCC_Tests is
         (T,
          Lifecycle_Map_Bounded_Under_Aborts'Access,
          "lifecycle map stays bounded under many aborted transactions");
+      Register_Routine
+        (T,
+         Committed_Readers_Release_Lifecycle'Access,
+         "committed readers release lifecycle entries without changing other writers");
+      Register_Routine
+        (T, Equal_Versions_Keep_Separate_Owners'Access,
+         "equal commit versions retain and reclaim each database owner");
    end Register_Tests;
 end MVCC_Tests;

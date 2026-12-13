@@ -516,15 +516,15 @@ package body Database.Full_Text.Indexes is
                         --  The concrete Deleted_At carries the version; only a
                         --  known version is ever reclaimed.
                         if P.Deleted_By /= Database.Versioning.No_Transaction
-                          and then Database.MVCC.Lifecycle (P.Deleted_By) /=
+                          and then Database.MVCC.Lifecycle (P.Deleted_By, Index.Metadata.Owner_Key) /=
                             Database.MVCC.Active
-                          and then Database.MVCC.Lifecycle (P.Deleted_By) /=
+                          and then Database.MVCC.Lifecycle (P.Deleted_By, Index.Metadata.Owner_Key) /=
                             Database.MVCC.Rolled_Back
                         then
                            if Delete_Version = Database.Versioning.No_Version then
                               Delete_Version :=
                                 Database.MVCC.Transaction_Commit_Version
-                                  (P.Deleted_By);
+                                  (P.Deleted_By, Index.Metadata.Owner_Key);
                            end if;
 
                            if Delete_Version /= Database.Versioning.No_Version

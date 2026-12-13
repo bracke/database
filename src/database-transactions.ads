@@ -26,8 +26,8 @@ package Database.Transactions is
    --  Ensure freshly assigned transaction ids stay strictly above Highest.
    --  Called during open-time recovery with the largest transaction id still
    --  referenced by any persisted row, so a restarted process never reuses an
-   --  id that appears in Created_By_Tx / Deleted_By_Tx (which would alias the
-   --  process-global MVCC lifecycle map). Only ever raises the counter.
+   --  id that appears in Created_By_Tx / Deleted_By_Tx in that database.
+   --  Lifecycle entries are separately scoped to their owning handle. Only ever raises the counter.
    procedure Reserve_Ids_Through (Highest : Natural);
 
    --  Start a read-write transaction. The transaction holds the exclusive
@@ -75,6 +75,11 @@ package Database.Transactions is
    --  semantics.
    --  @param Tx transaction object that scopes the operation.
    procedure Rollback (Tx : in out Transaction);
+
+   --  Return the database namespace used for transaction lifecycle visibility.
+   --  @param Tx Transaction whose owning handle supplies the namespace.
+   --  @return Handle namespace, or zero when no database is attached.
+   function Visibility_Scope (Tx : Transaction) return Natural;
 
    --  Public operation `Is_Active`. See the package documentation for transaction, ownership, and error-result
    --  semantics.

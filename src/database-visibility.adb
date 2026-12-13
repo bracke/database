@@ -6,7 +6,8 @@ package body Database.Visibility is
      (Tx      : Database.Transactions.Transaction;
       Version : Database.Versioning.Row_Version_Metadata) return Boolean is
       Lifecycle : constant Database.MVCC.Transaction_Lifecycle  :=
-        Database.MVCC.Lifecycle (Version.Created_By_Tx);
+        Database.MVCC.Lifecycle
+          (Version.Created_By_Tx, Database.Transactions.Visibility_Scope (Tx));
    begin
       return Database.Visibility.Rules.Created_Is_Visible
         (Tx_Id             => Database.Transactions.Id (Tx),
@@ -21,7 +22,8 @@ package body Database.Visibility is
      (Tx      : Database.Transactions.Transaction;
       Version : Database.Versioning.Row_Version_Metadata) return Boolean is
       Lifecycle : constant Database.MVCC.Transaction_Lifecycle  :=
-        Database.MVCC.Lifecycle (Version.Deleted_By_Tx);
+        Database.MVCC.Lifecycle
+          (Version.Deleted_By_Tx, Database.Transactions.Visibility_Scope (Tx));
    begin
       return Database.Visibility.Rules.Deleted_For
         (Tx_Id             => Database.Transactions.Id (Tx),

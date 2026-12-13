@@ -27,12 +27,19 @@ package body Database.MVCC is
       Version : Database.Versioning.Commit_Version := Database.Versioning.No_Version;
    end record;
 
-   function Tx_Hash (Id : Database.Versioning.Transaction_Id)
-     return Ada.Containers.Hash_Type
-   is (Ada.Containers.Hash_Type'Mod (Id));
+   type Transaction_Key is record
+      Scope : Natural;
+      Id    : Database.Versioning.Transaction_Id;
+   end record;
+
+   function Tx_Hash (Key : Transaction_Key) return Ada.Containers.Hash_Type is
+      use type Ada.Containers.Hash_Type;
+   begin
+      return Ada.Containers.Hash_Type'Mod (Key.Scope) * 31 + Ada.Containers.Hash_Type'Mod (Key.Id);
+   end Tx_Hash;
 
    package Lifecycle_Maps is new Ada.Containers.Hashed_Maps
-     (Key_Type        => Database.Versioning.Transaction_Id,
+     (Key_Type        => Transaction_Key,
       Element_Type    => Lifecycle_Entry,
       Hash            => Tx_Hash,
       Equivalent_Keys => "=");
@@ -44,26 +51,36 @@ package body Database.MVCC is
      (Key_Type     => Database.Versioning.Commit_Version,
       Element_Type => Natural);
 
-   --  Committed transactions indexed by their unique, monotonic commit version,
-   --  so settled entries can be reclaimed from the low end without scanning the
-   --  whole lifecycle map.
+   type Commit_Key is record
+      Version : Database.Versioning.Commit_Version;
+      Owner   : Transaction_Key;
+   end record;
+
+   function "<" (Left, Right : Commit_Key) return Boolean is
+     (Left.Version < Right.Version or else
+      (Left.Version = Right.Version and then
+       (Left.Owner.Scope < Right.Owner.Scope or else
+        (Left.Owner.Scope = Right.Owner.Scope and then Left.Owner.Id < Right.Owner.Id))));
+
+   --  Versions belong to each database; equal versions retain every owner.
    package Version_Tx_Maps is new Ada.Containers.Ordered_Maps
-     (Key_Type     => Database.Versioning.Commit_Version,
-      Element_Type => Database.Versioning.Transaction_Id);
+     (Key_Type     => Commit_Key,
+      Element_Type => Transaction_Key);
 
    protected State is
       procedure Register_Snapshot (Snapshot : Database.Versioning.Commit_Version);
       procedure Release_Snapshot (Snapshot : Database.Versioning.Commit_Version);
-      procedure Register_Tx (Tx_Id : Database.Versioning.Transaction_Id);
+      procedure Register_Tx (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural);
       procedure Commit_Tx
         (Tx_Id          : Database.Versioning.Transaction_Id;
-         Commit_Version : Database.Versioning.Commit_Version);
-      procedure Rollback_Tx (Tx_Id : Database.Versioning.Transaction_Id);
-      procedure Forget_Tx (Tx_Id : Database.Versioning.Transaction_Id);
+         Commit_Version : Database.Versioning.Commit_Version; Scope : Natural);
+      procedure Rollback_Tx (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural);
+      procedure Forget_Database (Scope : Natural);
+      procedure Forget_Tx (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural);
       function Tx_Lifecycle
-        (Tx_Id : Database.Versioning.Transaction_Id) return Transaction_Lifecycle;
+        (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural) return Transaction_Lifecycle;
       function Tx_Commit_Version
-        (Tx_Id : Database.Versioning.Transaction_Id) return Database.Versioning.Commit_Version;
+        (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural) return Database.Versioning.Commit_Version;
       function Oldest return Database.Versioning.Commit_Version;
       function Any return Boolean;
       function Live_Count return Natural;
@@ -117,8 +134,8 @@ package body Database.MVCC is
             declare
                C  : Version_Tx_Maps.Cursor := Committed_By_Version.First;
                V  : constant Database.Versioning.Commit_Version :=
-                 Version_Tx_Maps.Key (C);
-               Id : constant Database.Versioning.Transaction_Id :=
+                 Version_Tx_Maps.Key (C).Version;
+               Id : constant Transaction_Key :=
                  Version_Tx_Maps.Element (C);
             begin
                exit when V >= Bound;
@@ -128,41 +145,65 @@ package body Database.MVCC is
          end loop;
       end Reclaim_Settled;
 
-      procedure Register_Tx (Tx_Id : Database.Versioning.Transaction_Id) is
+      procedure Register_Tx (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural) is
       begin
          Lives.Include
-           (Tx_Id, (Life => Active, Version => Database.Versioning.No_Version));
+           ((Scope, Tx_Id), (Life => Active, Version => Database.Versioning.No_Version));
       end Register_Tx;
 
       procedure Commit_Tx
         (Tx_Id          : Database.Versioning.Transaction_Id;
-         Commit_Version : Database.Versioning.Commit_Version) is
+         Commit_Version : Database.Versioning.Commit_Version; Scope : Natural) is
       begin
-         Lives.Include (Tx_Id, (Life => Committed, Version => Commit_Version));
-         --  Index by commit version for low-end reclamation. Versions are
-         --  unique and monotonic, so Include never collides in practice.
-         Committed_By_Version.Include (Commit_Version, Tx_Id);
+         Lives.Include ((Scope, Tx_Id), (Life => Committed, Version => Commit_Version));
+         Committed_By_Version.Include ((Commit_Version, (Scope, Tx_Id)), (Scope, Tx_Id));
       end Commit_Tx;
 
-      procedure Rollback_Tx (Tx_Id : Database.Versioning.Transaction_Id) is
+      procedure Rollback_Tx (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural) is
       begin
          Lives.Include
-           (Tx_Id, (Life => Rolled_Back, Version => Database.Versioning.No_Version));
+           ((Scope, Tx_Id), (Life => Rolled_Back, Version => Database.Versioning.No_Version));
       end Rollback_Tx;
 
-      procedure Forget_Tx (Tx_Id : Database.Versioning.Transaction_Id) is
+      procedure Forget_Database (Scope : Natural) is
+         Life : Lifecycle_Maps.Cursor := Lives.First;
+         Commit : Version_Tx_Maps.Cursor := Committed_By_Version.First;
       begin
-         Lives.Exclude (Tx_Id);
+         while Lifecycle_Maps.Has_Element (Life) loop
+            declare
+               Following : constant Lifecycle_Maps.Cursor := Lifecycle_Maps.Next (Life);
+            begin
+               if Lifecycle_Maps.Key (Life).Scope = Scope then
+                  Lives.Delete (Life);
+               end if;
+               Life := Following;
+            end;
+         end loop;
+         while Version_Tx_Maps.Has_Element (Commit) loop
+            declare
+               Following : constant Version_Tx_Maps.Cursor := Version_Tx_Maps.Next (Commit);
+            begin
+               if Version_Tx_Maps.Key (Commit).Owner.Scope = Scope then
+                  Committed_By_Version.Delete (Commit);
+               end if;
+               Commit := Following;
+            end;
+         end loop;
+      end Forget_Database;
+
+      procedure Forget_Tx (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural) is
+      begin
+         Lives.Exclude ((Scope, Tx_Id));
       end Forget_Tx;
 
       function Tx_Lifecycle
-        (Tx_Id : Database.Versioning.Transaction_Id) return Transaction_Lifecycle is
+        (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural) return Transaction_Lifecycle is
       begin
          if Tx_Id = Database.Versioning.No_Transaction then
             return Committed;
          end if;
          declare
-            C : constant Lifecycle_Maps.Cursor := Lives.Find (Tx_Id);
+            C : constant Lifecycle_Maps.Cursor := Lives.Find ((Scope, Tx_Id));
          begin
             if Lifecycle_Maps.Has_Element (C) then
                return Lifecycle_Maps.Element (C).Life;
@@ -173,8 +214,8 @@ package body Database.MVCC is
       end Tx_Lifecycle;
 
       function Tx_Commit_Version
-        (Tx_Id : Database.Versioning.Transaction_Id) return Database.Versioning.Commit_Version is
-         C : constant Lifecycle_Maps.Cursor := Lives.Find (Tx_Id);
+        (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural) return Database.Versioning.Commit_Version is
+         C : constant Lifecycle_Maps.Cursor := Lives.Find ((Scope, Tx_Id));
       begin
          if Lifecycle_Maps.Has_Element (C) then
             return Lifecycle_Maps.Element (C).Version;
@@ -213,38 +254,43 @@ package body Database.MVCC is
       State.Release_Snapshot (Snapshot);
    end Release_Snapshot;
 
-   procedure Register_Transaction (Tx_Id : Database.Versioning.Transaction_Id) is
+   procedure Register_Transaction (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0) is
    begin
-      State.Register_Tx (Tx_Id);
+      State.Register_Tx (Tx_Id, Scope);
    end Register_Transaction;
 
    procedure Mark_Committed
      (Tx_Id          : Database.Versioning.Transaction_Id;
-      Commit_Version : Database.Versioning.Commit_Version) is
+      Commit_Version : Database.Versioning.Commit_Version; Scope : Natural := 0) is
    begin
-      State.Commit_Tx (Tx_Id, Commit_Version);
+      State.Commit_Tx (Tx_Id, Commit_Version, Scope);
    end Mark_Committed;
 
-   procedure Mark_Rolled_Back (Tx_Id : Database.Versioning.Transaction_Id) is
+   procedure Mark_Rolled_Back (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0) is
    begin
-      State.Rollback_Tx (Tx_Id);
+      State.Rollback_Tx (Tx_Id, Scope);
    end Mark_Rolled_Back;
 
-   procedure Forget (Tx_Id : Database.Versioning.Transaction_Id) is
+   procedure Forget_Scope (Scope : Natural) is
    begin
-      State.Forget_Tx (Tx_Id);
+      State.Forget_Database (Scope);
+   end Forget_Scope;
+
+   procedure Forget (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0) is
+   begin
+      State.Forget_Tx (Tx_Id, Scope);
    end Forget;
 
    function Lifecycle
-     (Tx_Id : Database.Versioning.Transaction_Id) return Transaction_Lifecycle is
+     (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0) return Transaction_Lifecycle is
    begin
-      return State.Tx_Lifecycle (Tx_Id);
+      return State.Tx_Lifecycle (Tx_Id, Scope);
    end Lifecycle;
 
    function Transaction_Commit_Version
-     (Tx_Id : Database.Versioning.Transaction_Id) return Database.Versioning.Commit_Version is
+     (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0) return Database.Versioning.Commit_Version is
    begin
-      return State.Tx_Commit_Version (Tx_Id);
+      return State.Tx_Commit_Version (Tx_Id, Scope);
    end Transaction_Commit_Version;
 
    function Oldest_Active_Snapshot return Database.Versioning.Commit_Version is

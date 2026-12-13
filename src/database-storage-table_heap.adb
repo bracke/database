@@ -486,8 +486,10 @@ package body Database.Storage.Table_Heap is
            --  Unknown like Committed, matching the visibility rules. Otherwise a
            --  row would stop being vacuumable the moment its commit entry is
            --  reclaimed. Safe_Reclaim_Version still gates on the oldest snapshot.
-           and then Database.MVCC.Lifecycle (M.Deleted_By_Tx) /= Database.MVCC.Active
-           and then Database.MVCC.Lifecycle (M.Deleted_By_Tx) /= Database.MVCC.Rolled_Back
+           and then Database.MVCC.Lifecycle
+             (M.Deleted_By_Tx, Database.Transactions.Visibility_Scope (Tx)) /= Database.MVCC.Active
+           and then Database.MVCC.Lifecycle
+             (M.Deleted_By_Tx, Database.Transactions.Visibility_Scope (Tx)) /= Database.MVCC.Rolled_Back
            and then M.Deleted_Version /= Database.Versioning.No_Version
            and then Database.MVCC.Safe_Reclaim_Version (M.Deleted_Version);
       end Reclaimable;

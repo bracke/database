@@ -638,9 +638,11 @@ package body Database.Full_Text is
      (Tx : Database.Transactions.Transaction;
       P  : Database.Full_Text.Postings.Posting) return Boolean is
       Created_Lifecycle : constant Database.MVCC.Transaction_Lifecycle  :=
-        Database.MVCC.Lifecycle (P.Created_By);
+        Database.MVCC.Lifecycle
+          (P.Created_By, Database.Transactions.Visibility_Scope (Tx));
       Deleted_Lifecycle : constant Database.MVCC.Transaction_Lifecycle  :=
-        Database.MVCC.Lifecycle (P.Deleted_By);
+        Database.MVCC.Lifecycle
+          (P.Deleted_By, Database.Transactions.Visibility_Scope (Tx));
       Created_OK : Boolean := False;
       Deleted_OK : Boolean := False;
    begin
@@ -655,7 +657,8 @@ package body Database.Full_Text is
             when Database.MVCC.Committed =>
                declare
                   CV : constant Database.Versioning.Commit_Version  :=
-                    Database.MVCC.Transaction_Commit_Version (P.Created_By);
+                    Database.MVCC.Transaction_Commit_Version
+                      (P.Created_By, Database.Transactions.Visibility_Scope (Tx));
                begin
                   Created_OK := CV /= Database.Versioning.No_Version
                     and then CV <= Database.Transactions.Snapshot_Version (Tx);
@@ -680,7 +683,8 @@ package body Database.Full_Text is
             when Database.MVCC.Committed =>
                declare
                   CV : constant Database.Versioning.Commit_Version  :=
-                    Database.MVCC.Transaction_Commit_Version (P.Deleted_By);
+                    Database.MVCC.Transaction_Commit_Version
+                      (P.Deleted_By, Database.Transactions.Visibility_Scope (Tx));
                begin
                   Deleted_OK := CV /= Database.Versioning.No_Version
                     and then CV <= Database.Transactions.Snapshot_Version (Tx);

@@ -1,4 +1,4 @@
---  MVCC global snapshot and transaction-lifecycle state.
+--  MVCC snapshots and database-scoped transaction lifecycles.
 with Database.Versioning;
 
 --  MVCC snapshot and transaction visibility management.
@@ -15,16 +15,23 @@ package Database.MVCC is
 
    --  Perform register transaction for the supplied database state or arguments.
    --  @param Tx_Id tx id argument supplied to the operation.
-   procedure Register_Transaction (Tx_Id : Database.Versioning.Transaction_Id);
+   --  @param Scope Handle namespace; zero is reserved for standalone lifecycle clients.
+   procedure Register_Transaction (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0);
    --  Perform mark committed for the supplied database state or arguments.
    --  @param Tx_Id tx id argument supplied to the operation.
    --  @param Commit_Version commit version argument supplied to the operation.
+   --  @param Scope Handle namespace; zero is reserved for standalone lifecycle clients.
    procedure Mark_Committed
      (Tx_Id          : Database.Versioning.Transaction_Id;
-      Commit_Version : Database.Versioning.Commit_Version);
+      Commit_Version : Database.Versioning.Commit_Version; Scope : Natural := 0);
    --  Perform mark rolled back for the supplied database state or arguments.
    --  @param Tx_Id tx id argument supplied to the operation.
-   procedure Mark_Rolled_Back (Tx_Id : Database.Versioning.Transaction_Id);
+   --  @param Scope Handle namespace; zero is reserved for standalone lifecycle clients.
+   procedure Mark_Rolled_Back (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0);
+
+   --  Remove lifecycle entries when a database has closed under its exclusive lock.
+   --  @param Scope Closed database's handle namespace.
+   procedure Forget_Scope (Scope : Natural);
 
    --  Drop a transaction's lifecycle entry entirely. Used on rollback once the
    --  abort has been fully undone in every store (heap before-images, in-memory
@@ -33,18 +40,21 @@ package Database.MVCC is
    --  keeps the map bounded under a stream of aborts. A subsequent lookup reads
    --  Unknown, which the visibility rules treat as committed, but that is moot
    --  because no row created or deleted by the transaction survives.
-   procedure Forget (Tx_Id : Database.Versioning.Transaction_Id);
+   --  @param Scope Handle namespace; zero is reserved for standalone lifecycle clients.
+   procedure Forget (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0);
 
    --  Return lifecycle for the supplied database state or arguments.
    --  @param Tx_Id tx id argument supplied to the operation.
+   --  @param Scope Handle namespace; zero is reserved for standalone lifecycle clients.
    --  @return Result produced by the function.
    function Lifecycle
-     (Tx_Id : Database.Versioning.Transaction_Id) return Transaction_Lifecycle;
+     (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0) return Transaction_Lifecycle;
    --  Return transaction commit version for the supplied database state or arguments.
    --  @param Tx_Id tx id argument supplied to the operation.
+   --  @param Scope Handle namespace; zero is reserved for standalone lifecycle clients.
    --  @return Result produced by the function.
    function Transaction_Commit_Version
-     (Tx_Id : Database.Versioning.Transaction_Id) return Database.Versioning.Commit_Version;
+     (Tx_Id : Database.Versioning.Transaction_Id; Scope : Natural := 0) return Database.Versioning.Commit_Version;
 
    --  Return oldest active snapshot for the supplied database state or arguments.
    --  @return Result produced by the function.

@@ -52,9 +52,9 @@ Do not add:
 ## Current Source-Level Status
 
 - Source packages: 108
-- Test bodies: 40
-- Test assertions detected: 1545
-- Registered AUnit routines detected: 261
+- Test bodies: 41
+- Test assertions detected: 1561
+- Registered AUnit routines detected: 264
 - SPARK project files: 13
 - Examples: 16
 

@@ -423,6 +423,41 @@ package body Persistent_Table_Tests is
       Remove_Database (Path);
    end Lost_Catalog_Write_Is_Replayed;
 
+   procedure Separate_Databases_Keep_Transaction_Identities
+     (T : in out AUnit.Test_Cases.Test_Case'Class)
+   is
+      pragma Unreferenced (T);
+      Base : constant String := "mvcc_namespace_base.database";
+      Updated : constant String := "mvcc_namespace_updated.database";
+
+      procedure Run (Mode, First, Second : String) is
+         Args : GNAT.OS_Lib.Argument_List :=
+           [new String'(Mode), new String'(First), new String'(Second)];
+         Success : Boolean;
+      begin
+         GNAT.OS_Lib.Spawn ("./bin/mvcc_scope_child", Args, Success);
+         for Arg of Args loop
+            GNAT.OS_Lib.Free (Arg);
+         end loop;
+         Assert (Success, "database-scoped lifecycle child failed: " & Mode & " " & Second);
+      end Run;
+   begin
+      for Replay_WAL in Boolean loop
+         Remove_Database (Base);
+         Remove_Database (Updated);
+         Run ("setup", Base, "keep");
+         Run ("setup", Updated, (if Replay_WAL then "update-wal" else "update"));
+         Run ("verify", Base, Updated);
+      end loop;
+      Remove_Database (Base);
+      Remove_Database (Updated);
+   exception
+      when others =>
+         Remove_Database (Base);
+         Remove_Database (Updated);
+         raise;
+   end Separate_Databases_Keep_Transaction_Identities;
+
    overriding
    procedure Register_Tests (T : in out Case_Type) is
       use AUnit.Test_Cases.Registration;
@@ -455,5 +490,8 @@ package body Persistent_Table_Tests is
         (T, Interrupted_Transaction_Is_Undone'Access, "an interrupted transaction is undone on recovery");
       Register_Routine
         (T, Lost_Catalog_Write_Is_Replayed'Access, "a lost committed catalog write is replayed");
+      Register_Routine
+        (T, Separate_Databases_Keep_Transaction_Identities'Access,
+         "restarted databases isolate overlapping transaction ids and WAL recovery");
    end Register_Tests;
 end Persistent_Table_Tests;

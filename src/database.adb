@@ -248,12 +248,14 @@ package body Database is
       end if;
       if Database.Status.Is_Ok (R) then
          DB.Version := Natural'Max (DB.Version, Summary.Max_Commit_Version);
+         Assign_Full_Text_State_Key (DB);
          --  Rebuild the MVCC committed-transaction map from the replayed WAL
          --  so visibility and reclamation treat recovered committed rows
          --  correctly (a fresh process starts with an empty map).
          for C in Summary.Committed.Iterate loop
             Database.MVCC.Mark_Committed
-              (Database.WAL.Transaction_Maps.Key (C), Database.WAL.Transaction_Maps.Element (C));
+              (Database.WAL.Transaction_Maps.Key (C), Database.WAL.Transaction_Maps.Element (C),
+               DB.FT_State_Key);
          end loop;
          --  The WAL keeps the records of every transaction since the last checkpoint, rolled back or not, and
          --  replay tells transactions apart by id.
@@ -333,6 +335,7 @@ package body Database is
          begin
             if DB.FT_State_Key /= 0 then
                Database.Full_Text.Clear (DB.FT_State_Key);
+               Database.MVCC.Forget_Scope (DB.FT_State_Key);
             end if;
             if DB.Catalog_State_Key_Value /= 0 then
                Database.Catalog.Drop_Database (DB.Catalog_State_Key_Value);
@@ -432,6 +435,7 @@ package body Database is
          --  being visible if another handle later receives a different state key.
          if Target.FT_State_Key /= 0 then
             Database.Full_Text.Clear (Target.FT_State_Key);
+            Database.MVCC.Forget_Scope (Target.FT_State_Key);
          end if;
          if Target.Catalog_State_Key_Value /= 0 then
             Database.Extensions.Clear (Target.Catalog_State_Key_Value);

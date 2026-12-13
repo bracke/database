@@ -154,7 +154,7 @@ package body Database.Transactions is
       Id_Counter.Next (Tx.Transaction_Id);
       Tx.Started_At_Version := Database.Commit_Version (DB);
       Database.MVCC.Register_Snapshot (Tx.Started_At_Version);
-      Database.MVCC.Register_Transaction (Tx.Transaction_Id);
+      Database.MVCC.Register_Transaction (Tx.Transaction_Id, Visibility_Scope (Tx));
       Tx.Last := Database.Status.Success;
       Database.Metrics.Increment_Transactions_Begun;
       Database.Tracing.Emit_Trace ((0, Database.Tracing.Transaction_Trace,
@@ -564,7 +564,7 @@ package body Database.Transactions is
       end if;
       if Tx.Current_Mode = Read_Write then
          Tx.DB.Version := Tx.DB.Version + 1;
-         Database.MVCC.Mark_Committed (Tx.Transaction_Id, Tx.DB.Version);
+         Database.MVCC.Mark_Committed (Tx.Transaction_Id, Tx.DB.Version, Visibility_Scope (Tx));
          Database.Full_Text.Commit_Transaction
            (Database.Full_Text_State_Key (Tx.DB.all), Tx.Transaction_Id, Tx.DB.Version);
          Database.Migrations.Commit_Transaction (Natural (Tx.Transaction_Id));
@@ -578,6 +578,11 @@ package body Database.Transactions is
                return R;
             end if;
          end if;
+      else
+         --  A reader creates no row versions. Its completed identity must not
+         --  remain active, including when another database has persisted rows
+         --  carrying the same historical transaction number.
+         Database.MVCC.Forget (Tx.Transaction_Id, Visibility_Scope (Tx));
       end if;
       Tx.Ended_At_Version := Database.Commit_Version (Tx.DB.all);
       Tx.Current_State := Committed;
@@ -678,7 +683,7 @@ package body Database.Transactions is
          --  Nothing references the transaction any more, so drop its lifecycle
          --  entry outright instead of retaining a Rolled_Back marker. This is
          --  what keeps the MVCC map bounded under a stream of aborts.
-         Database.MVCC.Forget (Tx.Transaction_Id);
+         Database.MVCC.Forget (Tx.Transaction_Id, Visibility_Scope (Tx));
       end if;
       Tx.Ended_At_Version := Database.Commit_Version (Tx.DB.all);
       Tx.Current_State := Rolled_Back;
@@ -735,6 +740,9 @@ package body Database.Transactions is
    function State (Tx : Transaction) return Transaction_State is (Tx.Current_State);
    function Mode (Tx : Transaction) return Transaction_Mode is (Tx.Current_Mode);
    function Id (Tx : Transaction) return Database.Versioning.Transaction_Id is (Tx.Transaction_Id);
+   function Visibility_Scope (Tx : Transaction) return Natural is
+     (if Tx.DB = null then 0 else Database.Full_Text_State_Key (Tx.DB.all));
+
    function Snapshot_Version (Tx : Transaction) return Database.Versioning.Commit_Version is (Tx.Started_At_Version);
    function Start_Version (Tx : Transaction) return Database.Versioning.Commit_Version is (Tx.Started_At_Version);
    function Ended_Version (Tx : Transaction) return Database.Versioning.Commit_Version is (Tx.Ended_At_Version);

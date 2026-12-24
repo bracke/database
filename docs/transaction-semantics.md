@@ -8,6 +8,27 @@ The engine distinguishes read-only and read-write transactions. Concurrent
 readers are allowed while write coordination enforces the configured single
 writer behavior.
 
+## Short transactions across processes
+
+Use `Database.Sessions.Run` for one read or conditional write on an existing
+persistent database. The shared or exclusive process lock covers opening
+the handle, the transaction and closing the handle. The lock wait uses a
+monotonic deadline and retries only lock contention. It never retries the
+callback. Returning a failure rolls the transaction back. A raised exception
+unwinds the transaction before the handle closes.
+
+Copy values out in a read callback and finish the session before external
+work. Other readers can share the snapshot while it is being read, and a
+writer can proceed while callers process detached values. When writing a
+result, check the original identity and relevant row revisions again inside
+the write callback. Return `Version_Conflict` if they differ. Never keep
+a cursor, transaction or handle after the callback returns.
+
+`Database.Sessions.Open_Wait` provides the same bounded acquisition for
+owners with their own transaction management. Such owners must close
+the handle explicitly. Existing long-lived writable handles still exclude
+other processes, including read-only openers.
+
 ## Tasks
 
 A database handle may be shared by several tasks, but a write transaction is

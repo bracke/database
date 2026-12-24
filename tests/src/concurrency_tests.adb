@@ -13,6 +13,7 @@ with Database.Queries;
 with Database.Rows;
 with Database.Schema;
 with Database.Status;
+with Database.Sessions;
 with Database.Tables;
 with Database.Transactions;
 with Database.Types;
@@ -417,6 +418,51 @@ package body Concurrency_Tests is
         (Database.Last_Result (Other).Code = Database.Status.Lock_Error,
          "second process open was not rejected by process lock");
 
+      declare
+         File : constant Wide_Wide_String := Ada.Characters.Conversions.To_Wide_Wide_String (Path);
+         Calls : Natural := 0;
+         Outcome : Database.Result;
+         procedure Reject
+           (Handle : in out Database.Handle; Tx : in out Database.Transactions.Transaction;
+            Status : out Database.Result) is
+         begin
+            Calls := Calls + 1;
+            Assert (Database.Is_Open (Handle) and then Database.Transactions.Is_Active (Tx), "inactive session");
+            Status := Database.Status.Failure (Database.Version_Conflict, "stale input");
+         end Reject;
+         Callback_Failed : exception;
+         procedure Interrupt
+           (Handle : in out Database.Handle; Tx : in out Database.Transactions.Transaction;
+            Status : out Database.Result) is
+            pragma Unreferenced (Handle, Tx);
+         begin
+            Status := Database.Status.Success;
+            raise Callback_Failed;
+         end Interrupt;
+         procedure Read_Snapshot
+           (Handle : in out Database.Handle; Tx : in out Database.Transactions.Transaction;
+            Status : out Database.Result) is
+         begin
+            Assert (Database.Is_Read_Only (Handle) and then Database.Transactions.Is_Active (Tx),
+                    "snapshot must have shared read access");
+            Status := Database.Status.Success;
+         end Read_Snapshot;
+      begin
+         Database.Sessions.Run (File, False, 0.02, Reject'Access, Outcome);
+         Assert (Outcome.Code = Database.Lock_Error and then Calls = 0, "busy writer invoked callback");
+         Database.Sessions.Run (File, False, 5.0, Reject'Access, Outcome);
+         Assert (Outcome.Code = Database.Version_Conflict and then Calls = 1, "conditional write lost or retried");
+         Database.Sessions.Run (File, True, 0.0, Reject'Access, Outcome);
+         Assert (Outcome.Code = Database.Version_Conflict and then Calls = 2, "writer lock survived rollback");
+         begin
+            Database.Sessions.Run (File, False, 0.0, Interrupt'Access, Outcome);
+            Assert (False, "exception was lost");
+         exception
+            when Callback_Failed => null;
+         end;
+         Database.Sessions.Run (File, True, 0.0, Read_Snapshot'Access, Outcome);
+         Assert (Outcome.Code = Database.Ok, "writer survived an exception");
+      end;
       GNAT.OS_Lib.Wait_Process (Done, Success);
       Assert (Done = Pid, "unexpected process completed");
       Assert (Success, "process lock helper failed");

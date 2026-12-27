@@ -38,12 +38,12 @@
     "server mode"
   ],
   "counts": {
-    "source_specs": 108,
-    "source_bodies": 108,
-    "packages": 108,
+    "source_specs": 109,
+    "source_bodies": 109,
+    "packages": 109,
     "test_specs": 34,
     "test_bodies": 41,
-    "test_assertions_detected": 1561,
+    "test_assertions_detected": 1568,
     "registered_aunit_routines_detected": 264,
     "examples": 16,
     "spark_projects": 13
@@ -418,6 +418,11 @@
       "name": "Database.Schema",
       "spec": "src/database-schema.ads",
       "body": "src/database-schema.adb"
+    },
+    {
+      "name": "Database.Sessions",
+      "spec": "src/database-sessions.ads",
+      "body": "src/database-sessions.adb"
     },
     {
       "name": "Database.State_Registry",

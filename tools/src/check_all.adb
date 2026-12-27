@@ -7,10 +7,14 @@ with Ada.Text_IO;
 with GNAT.OS_Lib;
 
 with Project_Tools.Files;
+with Project_Tools.Lanes;
 with Project_Tools.Processes;
 with Project_Tools.Release_Checks;
 with Project_Tools.Tree_Checks;
 
+--  Usage: tools/bin/check_all [--fresh] [--only WORD ...], from the root. --only runs just the steps whose
+--  label contains one of the words. The test and GNATdoc steps are skipped while their inputs are
+--  those they last passed with (obj/gate-stamps); --fresh runs them anyway.
 procedure Check_All is
    use Ada.Text_IO;
    use Ada.Strings.Unbounded;
@@ -120,6 +124,53 @@ procedure Check_All is
       Args    : GNAT.OS_Lib.Argument_List;
       Quiet   : Boolean := False) renames Project_Tools.Release_Checks.Run;
 
+   --  Where a step records the fingerprint of the inputs it last passed with.
+   Stamps : constant String := Root & "/obj/gate-stamps/";
+
+   --  The inputs of the slow steps: the crate's code, its tests, the proof projects and the crates it builds on.
+   function Inputs_Print return String is
+     (Project_Tools.Lanes.Fingerprint
+        ([Ada.Strings.Unbounded.To_Unbounded_String (Root & "/src"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/database.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/alire.toml"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/tests/src"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/tests/alire.toml"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_btree_invariants.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_catalog_rules.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_checksums.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_free_list_manager.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_log_sequence.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_page_parser.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_record_serializer.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_table_heap_layout.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_transaction_state_rules.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_versioning.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_visibility_rules.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_wal_frame_parser.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/spark_wal_payload_rules.gpr"),
+          Ada.Strings.Unbounded.To_Unbounded_String (Root & "/../cryptolib/src")]));
+
+   --  Runs a step unless --only leaves it out, or, with a Stamp, while its inputs are those it last passed
+   --  with (--fresh runs it anyway). A failing step raises, as Run does.
+   procedure Step
+     (Label   : String;
+      Dir     : String;
+      Program : String;
+      Args    : GNAT.OS_Lib.Argument_List;
+      Quiet   : Boolean := False;
+      Stamp   : String := "")
+   is
+      Print : constant String := (if Stamp = "" then "" else Inputs_Print);
+      File  : constant String := (if Stamp = "" then "" else Stamps & Stamp);
+   begin
+      if not Project_Tools.Lanes.Selected (Label) or else Project_Tools.Lanes.Unchanged (Label, File, Print) then
+         return;
+      end if;
+      Project_Tools.Lanes.Remember (File, Print, Passed => False);
+      Run (Label, Dir, Program, Args, Quiet);
+      Project_Tools.Lanes.Remember (File, Print, Passed => True);
+   end Step;
+
    procedure Run_Expect_Failure
      (Label   : String;
       Dir     : String;
@@ -128,6 +179,9 @@ procedure Check_All is
       Output : Unbounded_String;
       Status : Integer;
    begin
+      if not Project_Tools.Lanes.Selected (Label) then
+         return;
+      end if;
       Status := Project_Tools.Processes.Run_Status
         (Label, Dir, Program, Args, Output, Quiet => True);
 
@@ -146,6 +200,9 @@ procedure Check_All is
       Output : Unbounded_String;
       Status : Integer;
    begin
+      if not Project_Tools.Lanes.Selected (Label) then
+         return;
+      end if;
       Status := Project_Tools.Processes.Run_Status
         (Label, Dir, Program, Args, Output, Quiet => True);
 
@@ -532,13 +589,14 @@ procedure Check_All is
    procedure Prove (Label : String; Project : String) is
    begin
       Ada.Directories.Create_Path (Proof_Cache);
-      Run
+      Step
         (Label, Root, Alr,
          [new String'("exec"), new String'("--"), new String'("gnatprove"),
           new String'("-P"), new String'(Project),
           new String'("--level=2"), new String'("--checks-as-errors=on"),
           new String'("-j0"), new String'("--prover=z3,cvc5,altergo"),
-          new String'("--memcached-server=file:" & Proof_Cache)]);
+          new String'("--memcached-server=file:" & Proof_Cache)],
+         Stamp => "prove-" & Ada.Directories.Base_Name (Project));
    end Prove;
 
 begin
@@ -550,27 +608,27 @@ begin
    Check_Static_Release_Surface;
    Clean_Generated_Artifacts;
 
-   Run
+   Step
      ("database build", Root, Alr,
       [new String'("exec"), new String'("--"), new String'("gprbuild"),
        new String'("-p"), new String'("-j1"), new String'("-P"),
        new String'("database.gpr")]);
    Clean_Generated_Artifacts;
    Clean_Cryptolib_Generated_Artifacts;
-   Run
+   Step
      ("tests build", Root & "/tests", Alr,
       [new String'("exec"), new String'("--"), new String'("gprbuild"),
        new String'("-p"), new String'("-j1"), new String'("-P"),
        new String'("tests.gpr")]);
-   Run ("AUnit tests", Root & "/tests", "./bin/tests", []);
+   Step ("AUnit tests", Root & "/tests", "./bin/tests", [], Stamp => "aunit-tests");
    Clean_Generated_Artifacts;
    --  `alr build` (not `alr exec -- gprbuild`) so Alire regenerates the
    --  gitignored config/database_inspect_config.gpr that Clean_Generated_Artifacts
    --  just removed; a raw gprbuild cannot find it and fails.
-   Run
+   Step
      ("database_inspect build", Root & "/database_inspect", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run
+   Step
      ("database_inspect help smoke", Root, "database_inspect/bin/database_inspect",
       [new String'("--help")],
       Quiet => True);
@@ -578,17 +636,17 @@ begin
      ("database_inspect version smoke", Root, "database_inspect/bin/database_inspect",
       [new String'("--version")],
       "database_inspect 0.14.0" & Character'Val (10));
-   Run
+   Step
      ("database_inspect schema smoke", Root, "database_inspect/bin/database_inspect",
       [new String'("tests/full_text_query_reopen_test_db"),
        new String'("schemas")],
       Quiet => True);
-   Run
+   Step
      ("database_inspect dump smoke", Root, "database_inspect/bin/database_inspect",
       [new String'("tests/full_text_query_reopen_test_db"),
        new String'("dump"), new String'("--all"), new String'("5")],
       Quiet => True);
-   Run
+   Step
      ("database_inspect index smoke", Root, "database_inspect/bin/database_inspect",
       [new String'("tests/full_text_query_reopen_test_db"),
        new String'("indexes")],
@@ -608,13 +666,13 @@ begin
        new String'("dump"),
        new String'("--all"),
        new String'("not-a-number")]);
-   Run
+   Step
      ("database_inspect encrypted fixture create",
       Root,
       "database_inspect/bin/database_inspect_make_encrypted_fixture",
       [new String'("tests/database_inspect_encrypted_smoke.database")],
       Quiet => True);
-   Run
+   Step
      ("database_inspect encrypted schema smoke",
       Root,
       Env,
@@ -624,7 +682,7 @@ begin
        new String'("tests/database_inspect_encrypted_smoke.database"),
        new String'("schemas")],
       Quiet => True);
-   Run
+   Step
      ("database_inspect encrypted index smoke",
       Root,
       Env,
@@ -634,7 +692,7 @@ begin
        new String'("tests/database_inspect_encrypted_smoke.database"),
        new String'("indexes")],
       Quiet => True);
-   Run
+   Step
      ("database_inspect encrypted dump smoke",
       Root,
       Env,
@@ -647,36 +705,36 @@ begin
        new String'("5")],
       Quiet => True);
    Clean_Generated_Artifacts;
-   Run
+   Step
      ("minimal example build", Root & "/examples/minimal", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run
+   Step
      ("persistent example build", Root & "/examples/persistent", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run
+   Step
      ("queries example build", Root & "/examples/queries", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run
+   Step
      ("migrations example build", Root & "/examples/migrations", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run
+   Step
      ("concurrency example build", Root & "/examples/concurrency", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run
+   Step
      ("integrity_check example build", Root & "/examples/integrity_check", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run
+   Step
      ("typed_table example build", Root & "/examples/typed_table", Alr,
       [new String'("--non-interactive"), new String'("build")]);
-   Run ("typed_table example run", Root, "examples/typed_table/bin/main", []);
+   Step ("typed_table example run", Root, "examples/typed_table/bin/main", []);
    Project_Tools.Files.Delete_Tree ("/tmp/database_gnatdoc");
    Ada.Directories.Create_Path (Root & "/obj");
    Ada.Directories.Create_Path (Root & "/lib");
-   Run
+   Step
      ("GNATdoc", Root, Alr,
       [new String'("exec"), new String'("--"), new String'("gnatdoc"),
        new String'("-P"), new String'("database.gpr"),
-       new String'("-O"), new String'("/tmp/database_gnatdoc")]);
+       new String'("-O"), new String'("/tmp/database_gnatdoc")], Stamp => "gnatdoc");
    Prove ("SPARK checksums proof", "spark_checksums.gpr");
    Prove ("SPARK log sequence proof", "spark_log_sequence.gpr");
    Prove ("SPARK WAL frame parser proof", "spark_wal_frame_parser.gpr");
@@ -693,7 +751,15 @@ begin
 
    Clean_Generated_Artifacts;
 
-   Put_Line ("database project_tools checklist passed");
+   if Project_Tools.Lanes.Filtered then
+
+      Put_Line ("database project_tools checklist: the steps named by --only passed");
+
+   else
+
+      Put_Line ("database project_tools checklist passed");
+
+   end if;
 exception
    when Program_Error =>
       null;

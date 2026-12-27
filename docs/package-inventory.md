@@ -34,6 +34,7 @@ same hierarchy can use them.
 - `Database.Migrations` — `src/database-migrations.ads`
 - `Database.Optional` — `src/database-optional.ads`
 - `Database.Predicates` — `src/database-predicates.ads`
+- `Database.Sessions` — `src/database-sessions.ads`
 - `Database.State_Registry` — `src/database-state_registry.ads`
 - `Database.Status` — `src/database-status.ads`
 - `Database.Storage` — `src/database-storage.ads`

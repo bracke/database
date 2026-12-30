@@ -53,7 +53,7 @@ Do not add:
 
 - Source packages: 109
 - Test bodies: 41
-- Test assertions detected: 1583
+- Test assertions detected: 1588
 - Registered AUnit routines detected: 265
 - SPARK project files: 13
 - Examples: 16

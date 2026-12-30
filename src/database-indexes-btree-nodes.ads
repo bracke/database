@@ -76,6 +76,30 @@ private package Database.Indexes.BTree.Nodes is
    function Is_Built (F : in out Database.Storage.File_IO.File_Handle; Id : Database.Storage.Pages.Page_Id)
       return Boolean;
 
+   --  Check the rightmost path for an integer key strictly above every entry.
+   --  @param F Database file.
+   --  @param Root Index root.
+   --  @param Key Candidate key.
+   --  @param Last Receives the rightmost leaf on success.
+   --  @return False when the general descent is required.
+   function Beyond_End
+     (F    : in out Database.Storage.File_IO.File_Handle;
+      Root : Database.Storage.Pages.Page_Id;
+      Key  : Database.Values.Value;
+      Last : out Database.Storage.Pages.Page) return Boolean;
+
+   --  Add a greater integer key to a non-full leaf identified by Beyond_End.
+   --  @param Tx Index transaction.
+   --  @param Last Verified rightmost leaf.
+   --  @param Key Candidate key.
+   --  @param Ref Indexed row reference.
+   --  @return Transaction write status.
+   function Append_Last
+     (Tx   : in out Database.Transactions.Transaction;
+      Last : in out Database.Storage.Pages.Page;
+      Key  : Database.Values.Value;
+      Ref  : Database.Indexes.Row_Reference) return Database.Status.Result;
+
    --  Read and decode one node.
    --  @param F Database file.
    --  @param Id Node page.

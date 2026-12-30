@@ -16,7 +16,12 @@ The project_tools-backed release check currently runs the full AUnit suite:
 
 ## Batched write regression
 
-The persistent table suite exercises read-your-writes, repeated key updates,
+The persistent table suite inserts ascending integer IDs across a leaf split, rejects
+a duplicate at the upper bound, inserts a negative ID and resumes the ascending
+sequence. Reopening checks both ends of the index. The integer shortcut uses
+the same page format and transaction writes as the general B+ tree insertion path.
+
+The persistent table suite also exercises read-your-writes, repeated key updates,
 a failed WAL flush, allocation past the batch limit and rollback across a spill.
 A child process exits with one spilled batch and additional pending pages.
 Two independent reopens check that aborted rows disappear and later commits survive.

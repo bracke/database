@@ -100,6 +100,10 @@ package body Persistent_Table_Tests is
       for I in 1 .. 250 loop
          Assert (Is_Ok (Users.Insert (Tx, DB, S, (I, "Bent            ", 42))), "insert");
       end loop;
+      Assert (Users.Insert (Tx, DB, S, (250, "Bent            ", 42)).Code = Database.Duplicate_Key,
+              "last key duplicated after leaf split");
+      Assert (Is_Ok (Users.Insert (Tx, DB, S, (-1, "Bent            ", 40))), "out-of-order insert");
+      Assert (Is_Ok (Users.Insert (Tx, DB, S, (251, "Bent            ", 41))), "resume ordered append");
       Change (43);
       Change (44);
       Assert (Is_Ok (Txn.Commit (Tx)), "commit");
@@ -124,6 +128,8 @@ package body Persistent_Table_Tests is
       Assert (Is_Ok (Database.Catalog.Find_By_Name (Database.Catalog_State_Key (DB), "users", S)), "reopen");
       Txn.Begin_Read (DB, Tx);
       Check_Age (44);
+      Assert (Is_Ok (Users.Find (Tx, DB, S, -1, U)) and then U.Age = 40, "negative key after reopen");
+      Assert (Is_Ok (Users.Find (Tx, DB, S, 251, U)) and then U.Age = 41, "last key after reopen");
       Assert (Is_Ok (Txn.Commit (Tx)), "read");
       Database.Close (DB);
       Ada.Directories.Delete_File ("batched_users.database");

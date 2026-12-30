@@ -341,6 +341,93 @@ package body Database.Indexes.BTree.Nodes is
       end;
    end Is_Built;
 
+   --  Sequential inserts otherwise materialize hundreds of controlled values
+   --  twice, for the duplicate check and again for the insertion. Inspect the
+   --  fixed-width encoding directly, falling back for every other case.
+   function Beyond_End
+     (F    : in out Database.Storage.File_IO.File_Handle;
+      Root : Page_Id;
+      Key  : Database.Values.Value;
+      Last : out Database.Storage.Pages.Page) return Boolean
+   is
+      Id : Page_Id := Root;
+      Value : Long_Long_Integer;
+   begin
+      case Key.Kind is
+         when Integer_Value => Value := Long_Long_Integer (Key.Int);
+         when Long_Integer_Value => Value := Key.Long_Int;
+         when others => return False;
+      end case;
+      for Level in 1 .. 64 loop
+         if not Database.Status.Is_Ok (Read_Node_Page (F, Id, Last)) or else Used (Last) < Header_Size then
+            return False;
+         end if;
+         declare
+            Leaf : constant Boolean := Get_Kind (Last) = BTree_Leaf_Page;
+            C : Reader (Used (Last) - 1);
+            Count : Natural;
+            Child : Page_Id;
+         begin
+            C.Data := Payload (Last);
+            if C.Data (0 .. 3) /= Marker or else C.Data (4) /= (if Leaf then Leaf_Type else Inner_Type) then
+               return False;
+            end if;
+            C.Position := 5;
+            Count := Read_U16 (C);
+            Child := Page_Id (Read_U32 (C));
+            if Used (Last) /= Header_Size + Count * (if Leaf then 19 else 23) then
+               return False;
+            end if;
+            for I in 1 .. Count loop
+               if Read_U16 (C) /= 9 or else Next_Byte (C) /= Database.Byte (Value_Kind'Pos (Key.Kind)) then
+                  return False;
+               end if;
+               declare
+                  Existing : constant Long_Long_Integer := Read_I64 (C);
+               begin
+                  if Existing >= Value
+                    or else (Key.Kind = Integer_Value and then Existing < Long_Long_Integer (Integer'First))
+                  then
+                     return False;
+                  end if;
+               end;
+               --  Both reference fields must still fit Natural, as in Load.
+               if C.Data (C.Position) >= 128 or else C.Data (C.Position + 4) >= 128 then
+                  return False;
+               end if;
+               C.Position := C.Position + 8;
+               if not Leaf then
+                  Child := Page_Id (Read_U32 (C));
+               end if;
+            end loop;
+            if Leaf then
+               return Get_Next (Last) = Invalid_Page_Id;
+            end if;
+            Id := Child;
+         end;
+      end loop;
+      return False;
+   exception
+      when Truncated | Standard.Constraint_Error => return False;
+   end Beyond_End;
+
+   function Append_Last
+     (Tx   : in out Database.Transactions.Transaction;
+      Last : in out Database.Storage.Pages.Page;
+      Key  : Database.Values.Value;
+      Ref  : Database.Indexes.Row_Reference) return Database.Status.Result
+   is
+      Start : constant Natural := Database.Storage.Pages.Header_Size;
+      Offset : constant Natural := Start + Used (Last);
+      Count : constant Natural := (Used (Last) - Header_Size) / 19;
+      Data : constant Bytes := U16 (9) & Encode_Key (Key) & U32 (Natural (Ref.Page)) & U32 (Ref.Slot_Offset);
+   begin
+      Last.Buffer (Start + 5 .. Start + 6) := U16 (Count + 1);
+      Last.Buffer (Offset .. Offset + Data'Length - 1) := Data;
+      Set_Used (Last, Used (Last) + Data'Length);
+      return Database.Transactions.Write_Page (Tx, Last);
+   end Append_Last;
+
    function Load
      (F  : in out Database.Storage.File_IO.File_Handle;
       Id : Page_Id;
@@ -369,6 +456,10 @@ package body Database.Indexes.BTree.Nodes is
          declare
             Count : constant Natural := Read_U16 (Cursor);
          begin
+            if Count > Payload_Capacity / 11 then
+               raise Truncated;
+            end if;
+            N.Items.Reserve_Capacity (Ada.Containers.Count_Type (Count + 1));
             N.First := Page_Id (Read_U32 (Cursor));
             N.Next := (if N.Leaf then Get_Next (Page) else Invalid_Page_Id);
             for I in 1 .. Count loop

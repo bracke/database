@@ -1,9 +1,11 @@
 with Ada.Containers;
+with Database.Types;
 with Ada.Containers.Ordered_Sets;
 with Database.Indexes.BTree.Nodes;
 
 package body Database.Indexes.BTree is
    use type Ada.Containers.Count_Type;
+   use type Database.Types.Value_Kind;
    use Database.Storage.Pages;
    use Database.Indexes.BTree.Nodes;
 
@@ -267,6 +269,13 @@ package body Database.Indexes.BTree is
       if Size > Max_Key_Bytes then
          return Database.Status.Failure (Database.Status.Row_Too_Large, "index key is too large");
       end if;
+      declare
+         Last : Database.Storage.Pages.Page;
+      begin
+         if Beyond_End (F, Root, Key, Last) and then Used (Last) + Size + 10 <= Payload_Capacity then
+            return Append_Last (Tx, Last, Key, Ref);
+         end if;
+      end;
       R := Leaf_For (F, Root, Exact_Entry, Key, Ref, Leaf, Path);
       if not Database.Status.Is_Ok (R) then
          return R;
@@ -384,6 +393,18 @@ package body Database.Indexes.BTree is
             Steps := Steps + 1;
          end loop;
       else
+         declare
+            Last : Database.Storage.Pages.Page;
+         begin
+            if Low.Kind = Inclusive and then High.Kind = Inclusive
+              and then Low.Key.Kind in Database.Types.Integer_Value | Database.Types.Long_Integer_Value
+              and then Low.Key.Kind = High.Key.Kind
+              and then Database.Values.Equal (Low.Key, High.Key) and then Beyond_End (F, Root, Low.Key, Last)
+            then
+               R := Database.Status.Success;
+               return;
+            end if;
+         end;
          R := Leaf_For (F, Root, First_With_Key, Low.Key, Database.Indexes.Invalid_Row_Reference, Leaf, Path);
       end if;
       loop

@@ -5,6 +5,7 @@ with Database.Status;
 with Database.Storage.File_IO;
 with Database.Storage.Free_List;
 with Database.Storage.Pages;
+with Database.Storage.Record_Format;
 with Database.Transactions;
 with Database.Indexes;
 with Ada.Containers.Indefinite_Vectors;
@@ -61,6 +62,24 @@ package Database.Storage.Table_Heap is
       Schema     : Database.Schema.Table_Schema;
       Row        : Database.Rows.Row;
       Ref        : out Database.Indexes.Row_Reference) return Database.Status.Result;
+
+   --  Append and return the validated row encoding for the catalog cache.
+   --  @param Tx Write transaction.
+   --  @param F Database file.
+   --  @param First_Page Heap head, allocated on demand.
+   --  @param Schema Table definition.
+   --  @param Row Values to append.
+   --  @param Ref New row location on success.
+   --  @param Enc Serialized values, valid only on success.
+   --  @return Heap append status.
+   function Append_Row
+     (Tx         : in out Database.Transactions.Transaction;
+      F          : in out Database.Storage.File_IO.File_Handle;
+      First_Page : in out Database.Storage.Pages.Page_Id;
+      Schema     : Database.Schema.Table_Schema;
+      Row        : Database.Rows.Row;
+      Ref        : out Database.Indexes.Row_Reference;
+      Enc        : out Database.Storage.Record_Format.Byte_Vector) return Database.Status.Result;
 
    --  Public operation `Read_At`. See the package documentation for transaction, ownership, and error-result semantics.
    --  @param F f argument supplied to the operation.

@@ -18,7 +18,8 @@ The project_tools-backed release check currently runs the full AUnit suite:
 
 The persistent table suite inserts ascending integer IDs across a leaf split, rejects
 a duplicate at the upper bound, inserts a negative ID and resumes the ascending
-sequence. Reopening checks both ends of the index. The integer shortcut uses
+sequence. It also materializes the cached rows after two replacements and checks
+the count, ordering and decoded values. Reopening checks both ends of the index. The integer shortcut uses
 the same page format and transaction writes as the general B+ tree insertion path.
 
 The persistent table suite also exercises read-your-writes, repeated key updates,

@@ -243,6 +243,14 @@ package Database.Catalog is
    --  @param Table_Id table id argument supplied to the operation.
    --  @param Row row value supplied to or returned by the operation.
    procedure Register_Row (State_Key : Natural; Table_Id : Natural; Row : Database.Rows.Row);
+   --  Register a persistent row using its validated heap image when lossless.
+   --  @param State_Key Handle owning the table.
+   --  @param Schema Schema used for the append.
+   --  @param Row Appended values.
+   --  @param Image Exact used bytes returned by Table_Heap.Append_Row for this row.
+   procedure Register_Stored_Row
+     (State_Key : Natural; Schema : Database.Schema.Table_Schema; Row : Database.Rows.Row; Image : Byte_Array);
+
    --  Perform remove row for the supplied database state or arguments.
    --  @param Table_Id table id argument supplied to the operation.
    --  @param Schema schema metadata used for validation or registration.

@@ -3,6 +3,8 @@ with Database.Exclusive;
 with Database.Fault_Hooks;
 with Ada.Containers;
 with Ada.Containers.Indefinite_Vectors;
+with Ada.Containers.Indefinite_Ordered_Maps;
+with Database.Storage.Record_Format;
 with Ada.Containers.Ordered_Maps;
 with Ada.Unchecked_Deallocation;
 with Ada.Strings.Wide_Wide_Unbounded;
@@ -37,12 +39,16 @@ package body Database.Catalog is
    package Table_Generated_Vectors is new Ada.Containers.Indefinite_Vectors
      (Index_Type => Natural, Element_Type => Table_Generated);
 
-   type Catalog_Row is record
-      Table_Id : Natural := 0;
+   --  Retain one exact heap image instead of allocating a value object per
+   --  column. Rows without a lossless image keep their native representation.
+   type Catalog_Row (Size : Natural) is record
+      Table_Id : Natural;
       Row      : Database.Rows.Row;
+      Image    : Byte_Array (1 .. Size);
    end record;
+   package Layout_Maps is new Ada.Containers.Ordered_Maps (Natural, Database.Schema.Table_Schema);
    --  Preserve insertion order without moving every later row on delete.
-   package Cached_Rows_By_Id is new Ada.Containers.Ordered_Maps (Natural, Catalog_Row);
+   package Cached_Rows_By_Id is new Ada.Containers.Indefinite_Ordered_Maps (Natural, Catalog_Row);
    type Lookup_Key is record
       Table_Id : Natural;
       Number   : Long_Long_Integer;
@@ -84,6 +90,7 @@ package body Database.Catalog is
       Materialized_Views   : Database.Materialized_Views.Materialized_View_Vectors.Vector;
       Full_Text_Indexes    : Database.Full_Text.Indexes.Metadata_Vectors.Vector;
       Cached_Rows          : Cached_Rows_By_Id.Map;
+      Layouts              : Layout_Maps.Map;
       By_Number            : Lookup_Maps.Map;
       Row_Counts           : Row_Count_Maps.Map;
    end record;
@@ -218,6 +225,7 @@ package body Database.Catalog is
       State.all.Materialized_Views.Clear;
       State.all.Full_Text_Indexes.Clear;
       State.all.Cached_Rows.Clear;
+      State.Layouts.Clear;
       State.By_Number.Clear;
       State.all.Row_Counts.Clear;
    end Clear;
@@ -1604,14 +1612,57 @@ package body Database.Catalog is
       return State.all.Full_Text_Indexes;
    end Full_Text_Index_Definitions;
 
-   procedure Register_Row (State_Key : Natural; Table_Id : Natural; Row : Database.Rows.Row) is
-      State : constant Catalog_State_Access := State_For (State_Key);
+   procedure Cache (State : Catalog_State_Access; Data : Catalog_Row; Number : Long_Long_Integer) is
       Serial : constant Natural := (if State.Cached_Rows.Is_Empty then 0 else State.Cached_Rows.Last_Key + 1);
+      Count : constant Natural :=
+        (if State.Row_Counts.Contains (Data.Table_Id) then State.Row_Counts.Element (Data.Table_Id) else 0);
    begin
-      State.Cached_Rows.Insert (Serial, Catalog_Row'(Table_Id => Table_Id, Row => Row));
-      State.By_Number.Insert ((Table_Id, First_Number (Row), Serial), Serial);
-      State.all.Row_Counts.Include (Table_Id, Row_Count (State_Key, Table_Id) + 1);
+      State.Cached_Rows.Insert (Serial, Data);
+      State.By_Number.Insert ((Data.Table_Id, Number, Serial), Serial);
+      State.Row_Counts.Include (Data.Table_Id, Count + 1);
+   end Cache;
+
+   procedure Register_Row (State_Key : Natural; Table_Id : Natural; Row : Database.Rows.Row) is
+   begin
+      Cache (State_For (State_Key), (0, Table_Id, Row, []), First_Number (Row));
    end Register_Row;
+
+   procedure Register_Stored_Row
+     (State_Key : Natural; Schema : Database.Schema.Table_Schema; Row : Database.Rows.Row; Image : Byte_Array)
+   is
+      use type Database.Schema.Column_Vectors.Vector;
+      State : constant Catalog_State_Access := State_For (State_Key);
+      Id : constant Natural := Schema.Table_Id;
+   begin
+      --  Keep the original layout across migrations. A replacement with a
+      --  different shape and values such as floats retain the original row.
+      if Image'Length = 0 or else
+        (for some C of Schema.Columns => C.Kind not in Database.Types.Integer_Value |
+           Database.Types.Long_Integer_Value | Database.Types.Text_Value | Database.Types.Blob_Value)
+        or else (State.Layouts.Contains (Id) and then State.Layouts (Id).Columns /= Schema.Columns)
+      then
+         Register_Row (State_Key, Id, Row);
+         return;
+      end if;
+      if not State.Layouts.Contains (Id) then
+         State.Layouts.Insert (Id, Schema);
+      end if;
+      Cache (State, (Image'Length, Id, (others => <>), Image), First_Number (Row));
+   end Register_Stored_Row;
+
+   function Materialize (State : Catalog_State_Access; Data : Catalog_Row) return Database.Rows.Row is
+   begin
+      if Data.Size = 0 then
+         return Data.Row;
+      end if;
+      return Row : Database.Rows.Row do
+         if not Database.Status.Is_Ok
+           (Database.Storage.Record_Format.Deserialize (State.Layouts (Data.Table_Id), Data.Image, Row))
+         then
+            raise Program_Error with "inconsistent cached row image";
+         end if;
+      end return;
+   end Materialize;
 
    procedure Remove_Row
      (State_Key : Natural; Table_Id : Natural; Schema : Database.Schema.Table_Schema; Key_Row : Database.Rows.Row) is
@@ -1628,7 +1679,7 @@ package body Database.Catalog is
          begin
             exit when K.Table_Id /= Table_Id or else (Leading and then K.Number /= Number);
             Lookup_Maps.Next (Position);
-            if Same_Key (Schema, State.Cached_Rows (K.Serial).Row, Key_Row) then
+            if Same_Key (Schema, Materialize (State, State.Cached_Rows (K.Serial)), Key_Row) then
                State.By_Number.Delete (Previous);
                State.Cached_Rows.Delete (K.Serial);
                State.Row_Counts.Replace (Table_Id, State.Row_Counts.Element (Table_Id) - 1);
@@ -1656,7 +1707,7 @@ package body Database.Catalog is
    begin
       for R of State.all.Cached_Rows loop
          if R.Table_Id = Table_Id then
-            Result.Append (R.Row);
+            Result.Append (Materialize (State, R));
          end if;
       end loop;
       return Result;

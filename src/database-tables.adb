@@ -4,6 +4,7 @@ with Database.Catalog;
 with Database.Constraints;
 with Database.Memory_Store;
 with Database.Storage.Pages;
+with Database.Storage.Record_Format;
 with Database.Indexes.BTree;
 with Database.Cursors;
 with Database.Versioning;
@@ -714,6 +715,7 @@ package body Database.Tables is
          Schema : Database.Schema.Table_Schema;
          Item   : Row_Type) return Database.Status.Result is
          Row_Value : Database.Rows.Row := To_Row (Item);
+         Enc : Database.Storage.Record_Format.Byte_Vector;
          Stored_Item : Row_Type;
          V : Database.Status.Result;
          S : Database.Schema.Table_Schema := Current_Schema (DB, Schema);
@@ -783,7 +785,7 @@ package body Database.Tables is
                   end;
                end if;
             end loop;
-            V := Database.Storage.Table_Heap.Append_Row (Tx, DB.File, First, S, Row_Value, Ref);
+            V := Database.Storage.Table_Heap.Append_Row (Tx, DB.File, First, S, Row_Value, Ref, Enc);
             if not Database.Status.Is_Ok (V) then
                return V;
             end if;
@@ -838,7 +840,8 @@ package body Database.Tables is
                V := Database.Catalog.Update_Table (DB, S);
             end if;
             if Database.Status.Is_Ok (V) then
-               Database.Catalog.Register_Row (Database.Catalog_State_Key (DB), S.Table_Id, Row_Value);
+               Database.Catalog.Register_Stored_Row
+                 (Database.Catalog_State_Key (DB), S, Row_Value, Enc.Data (0 .. Enc.Last - 1));
                Database.Full_Text.Maintain_Insert  (Tx,
                  S,
                  Database.Catalog.Row_Count (Database.Catalog_State_Key (DB), S.Table_Id),

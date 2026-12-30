@@ -1,5 +1,4 @@
 with Database.Storage.Table_Heap_Layout;
-with Database.Storage.Record_Format;
 with Database.Visibility;
 with Database.MVCC;
 
@@ -85,7 +84,19 @@ package body Database.Storage.Table_Heap is
       Schema     : Database.Schema.Table_Schema;
       Row        : Database.Rows.Row;
       Ref        : out Database.Indexes.Row_Reference) return Database.Status.Result is
-      Enc : Database.Storage.Record_Format.Byte_Vector;
+      Image : Database.Storage.Record_Format.Byte_Vector;
+   begin
+      return Append_Row (Tx, F, First_Page, Schema, Row, Ref, Image);
+   end Append_Row;
+
+   function Append_Row
+     (Tx         : in out Database.Transactions.Transaction;
+      F          : in out Database.Storage.File_IO.File_Handle;
+      First_Page : in out Database.Storage.Pages.Page_Id;
+      Schema     : Database.Schema.Table_Schema;
+      Row        : Database.Rows.Row;
+      Ref        : out Database.Indexes.Row_Reference;
+      Enc        : out Database.Storage.Record_Format.Byte_Vector) return Database.Status.Result is
       R : Database.Status.Result;
       P : Page;
       Id : Page_Id;

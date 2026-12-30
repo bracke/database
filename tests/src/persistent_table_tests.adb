@@ -6,6 +6,7 @@ with GNAT.OS_Lib;
 with Database; use Database;
 with Database.Catalog;
 with Database.Fault_Hooks;
+with Database.Foreign_Keys;
 with Database.Storage.Pages;
 with Database.Predicates;
 with Database.Rows;
@@ -106,6 +107,14 @@ package body Persistent_Table_Tests is
       Assert (Is_Ok (Users.Insert (Tx, DB, S, (251, "Bent            ", 41))), "resume ordered append");
       Change (43);
       Change (44);
+      declare
+         Rows : constant Database.Foreign_Keys.Row_Vectors.Vector :=
+           Database.Catalog.Rows_For_Table (Database.Catalog_State_Key (DB), S.Table_Id);
+      begin
+         Assert (Rows.Last_Index = 251, "cached update replaced one row");
+         Assert (From_Row (Rows.First_Element).Id = 2, "cached order after removal");
+         Assert (From_Row (Rows.Last_Element) = (1, "Bent            ", 44), "cached updated integer and text");
+      end;
       Assert (Is_Ok (Txn.Commit (Tx)), "commit");
       Txn.Begin_Batched_Write (DB, Tx);
       Change (45);

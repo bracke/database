@@ -7,12 +7,19 @@ stress, crash, and SPARK-oriented validation suites.
 
 The project_tools-backed release check currently runs the full AUnit suite:
 
-- tests run: 264
+- tests run: 265
 - failed assertions: 0
 - unexpected errors: 0
 - packages with missing direct source-level test coverage: 0
 - unregistered AUnit case packages: 0
 - unsafe local AUnit registrations: 0
+
+## Batched write regression
+
+The persistent table suite exercises read-your-writes, repeated key updates,
+a failed WAL flush, allocation past the batch limit and rollback across a spill.
+A child process exits with one spilled batch and additional pending pages.
+Two independent reopens check that aborted rows disappear and later commits survive.
 
 ## Test Categories
 

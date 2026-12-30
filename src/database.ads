@@ -1,6 +1,7 @@
 --  Root database handle API. Owns in-memory or persistent database state.
 --  All data access is performed through transaction-scoped package APIs.
 with Ada.Containers.Vectors;
+private with Ada.Containers.Ordered_Maps;
 with Ada.Strings.Wide_Wide_Unbounded;
 with Ada.Streams.Stream_IO;
 with Ada.Task_Identification;
@@ -249,7 +250,12 @@ private
    type Page_Cache is array (0 .. Cache_Slots - 1) of Cached_Page;
    type Page_Cache_Access is access Page_Cache;
 
+   --  Private to the exclusive writer. Keep repeated writes to one page in one slot.
+   subtype Pending_Image is Byte_Array (0 .. Cached_Page_Bytes - 1);
+   package Pending_Maps is new Ada.Containers.Ordered_Maps (Page_Id, Pending_Image);
+
    type File_Handle is limited record
+      Pending : Pending_Maps.Map;
       File      : Ada.Streams.Stream_IO.File_Type;
       Opened    : Boolean := False;
       Name      : Unbounded_Wide_Wide_String := Null_Unbounded_Wide_Wide_String;

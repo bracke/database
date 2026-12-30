@@ -5,6 +5,8 @@ with Ada.Strings.Wide_Wide_Unbounded;
 with GNAT.OS_Lib;
 with Database; use Database;
 with Database.Catalog;
+with Database.Fault_Hooks;
+with Database.Storage.Pages;
 with Database.Predicates;
 with Database.Rows;
 with Database.Schema;
@@ -62,6 +64,74 @@ package body Persistent_Table_Tests is
    begin
       return AUnit.Format ("persistent typed tables");
    end Name;
+
+   procedure Batched_Writes (T : in out AUnit.Test_Cases.Test_Case'Class) is
+      pragma Unreferenced (T);
+      package Txn renames Database.Transactions;
+      package Faults renames Database.Fault_Hooks;
+      DB : Database.Handle;
+      Tx : Txn.Transaction;
+      S : Database.Schema.Table_Schema;
+      Path : constant Wide_Wide_String := "batched_users.database";
+      U : User_Row;
+      R : Database.Status.Result;
+      Page : Database.Storage.Pages.Page;
+      procedure Check_Age (Expected : Natural) is
+      begin
+         Assert (Is_Ok (Users.Find (Tx, DB, S, 1, U)) and then U.Age = Expected, "wrong visible age");
+      end Check_Age;
+      procedure Change (Age : Natural) is
+      begin
+         Assert (Is_Ok (Users.Update (Tx, DB, S, (1, "Bent            ", Age))), "update");
+         Check_Age (Age);
+      end Change;
+   begin
+      if Ada.Directories.Exists ("batched_users.database") then
+         Ada.Directories.Delete_File ("batched_users.database");
+      end if;
+      Database.Create (DB, Path);
+      Assert (Is_Ok (Database.Last_Result (DB)), "create");
+      S.Name := Ada.Strings.Wide_Wide_Unbounded.To_Unbounded_Wide_Wide_String ("users");
+      Database.Schema.Add_Column (S, "id", Database.Types.Integer_Value, False, True);
+      Database.Schema.Add_Column (S, "name", Database.Types.Text_Value, False);
+      Database.Schema.Add_Column (S, "age", Database.Types.Integer_Value, False);
+      Assert (Is_Ok (Users.Register (DB, S)), "register");
+      Txn.Begin_Batched_Write (DB, Tx);
+      for I in 1 .. 250 loop
+         Assert (Is_Ok (Users.Insert (Tx, DB, S, (I, "Bent            ", 42))), "insert");
+      end loop;
+      Change (43);
+      Change (44);
+      Assert (Is_Ok (Txn.Commit (Tx)), "commit");
+      Txn.Begin_Batched_Write (DB, Tx);
+      Change (45);
+      Faults.Enable_Fault (Faults.Fail_WAL_Flush);
+      R := Txn.Commit (Tx);
+      Faults.Disable_Fault (Faults.Fail_WAL_Flush);
+      Assert (not Is_Ok (R), "failed WAL flush accepted");
+      Assert (Is_Ok (Txn.Rollback (Tx)), "rollback after flush failure");
+      Txn.Begin_Batched_Write (DB, Tx);
+      Check_Age (44);
+      Change (46);
+      for I in 1 .. 2_048 loop
+         Assert (Is_Ok (Txn.Allocate_Page (Tx, Database.Storage.Pages.Table_Heap_Page, Page)), "spill");
+      end loop;
+      Check_Age (46);
+      Change (47);
+      Assert (Is_Ok (Txn.Rollback (Tx)), "rollback spilled pages");
+      Database.Close (DB);
+      Database.Open (DB, Path);
+      Assert (Is_Ok (Database.Catalog.Find_By_Name (Database.Catalog_State_Key (DB), "users", S)), "reopen");
+      Txn.Begin_Read (DB, Tx);
+      Check_Age (44);
+      Assert (Is_Ok (Txn.Commit (Tx)), "read");
+      Database.Close (DB);
+      Ada.Directories.Delete_File ("batched_users.database");
+   exception
+      when others =>
+         Faults.Disable_Fault (Faults.Fail_WAL_Flush);
+         raise;
+   end Batched_Writes;
 
    procedure Reopen_Find_Scan_Delete
      (T : in out AUnit.Test_Cases.Test_Case'Class)
@@ -409,6 +479,10 @@ package body Persistent_Table_Tests is
       Assert (Run_Child_Phase ("verify_crash", Path), "recovery left the interrupted transaction's work");
       Assert (Run_Child_Phase ("verify_crash_again", Path), "a second recovery did not keep the work straight");
       Remove_Database (Path);
+      Assert (Run_Child_Phase ("setup_batch_crash", Path), "stage interrupted batch");
+      Assert (Run_Child_Phase ("verify_crash", Path), "undo a spilled batch");
+      Assert (Run_Child_Phase ("verify_crash_again", Path), "preserve later work after a spilled batch");
+      Remove_Database (Path);
    end Interrupted_Transaction_Is_Undone;
 
    --  A committed catalog page whose write to the file was lost comes back from the log on the next open.
@@ -462,6 +536,9 @@ package body Persistent_Table_Tests is
    procedure Register_Tests (T : in out Case_Type) is
       use AUnit.Test_Cases.Registration;
    begin
+      Register_Routine
+        (T,
+         Batched_Writes'Access, "batched writes, failed WAL flush and spill rollback");
       Register_Routine
         (T,
          Reopen_Find_Scan_Delete'Access,

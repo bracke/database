@@ -797,6 +797,7 @@ package body Database.Storage.File_IO is
 
    function Close (F : in out File_Handle) return Database.Status.Result is
    begin
+      F.Pending.Clear;
       Free_Cache (F.Cache);
       if F.Opened then
          Ada.Streams.Stream_IO.Close (F.File);
@@ -832,7 +833,9 @@ package body Database.Storage.File_IO is
    function Page_Count (F : in out File_Handle) return Natural is
       Size : constant Ada.Streams.Stream_IO.Count := Ada.Streams.Stream_IO.Size (F.File);
    begin
-      return Natural (Size / Ada.Streams.Stream_IO.Count (Page_Size));
+      return Natural'Max
+        (Natural (Size / Ada.Streams.Stream_IO.Count (Page_Size)),
+         (if F.Pending.Is_Empty then 0 else Natural (F.Pending.Last_Key) + 1));
    exception
       when others => return 0;
    end Page_Count;
@@ -952,6 +955,10 @@ package body Database.Storage.File_IO is
       if Database.Fault_Hooks.Should_Fail (Database.Fault_Hooks.Random_IO_Failure) then
          return Database.Fault_Hooks.Injected_Failure (Database.Fault_Hooks.Random_IO_Failure);
       end if;
+      if not F.Pending.Is_Empty and then F.Pending.Contains (Id) then
+         Page.Buffer := F.Pending.Element (Id);
+         return Validate (Page, Id, Kind, Verify_Checksum => False);
+      end if;
       if Caches (F) and then F.Cache /= null and then F.Cache (Slot_Of (Id)).Valid
         and then F.Cache (Slot_Of (Id)).Id = Id
       then
@@ -1014,6 +1021,10 @@ package body Database.Storage.File_IO is
       end if;
       if Database.Fault_Hooks.Should_Fail (Database.Fault_Hooks.Random_IO_Failure) then
          return Database.Fault_Hooks.Injected_Failure (Database.Fault_Hooks.Random_IO_Failure);
+      end if;
+      if not F.Pending.Is_Empty and then F.Pending.Contains (Id) then
+         Page.Buffer := F.Pending.Element (Id);
+         return Validate (Page, Id, Get_Kind (Page), Verify_Checksum => False);
       end if;
       if not F.Encrypted then
          R := Ensure_Mode (F, In_File);

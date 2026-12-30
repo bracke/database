@@ -205,7 +205,7 @@ begin
             Fail (3);   --  transaction id was reused after restart
          end if;
 
-      elsif Phase = "setup_crash" then
+      elsif Phase in "setup_crash" | "setup_batch_crash" then
          Remove (Path);
          Remove (Path & ".wal");
          Remove (Path & ".fts");
@@ -220,7 +220,11 @@ begin
 
          --  A transaction that grows the file, changes pages the file had and
          --  registers a table, ended by the process before it commits.
-         Database.Transactions.Begin_Write (DB, Tx);
+         if Phase = "setup_batch_crash" then
+            Database.Transactions.Begin_Batched_Write (DB, Tx);
+         else
+            Database.Transactions.Begin_Write (DB, Tx);
+         end if;
          for K in 51 .. 2_000 loop
             Status := T.Insert (Tx, DB, Schema, (Id => K));
          end loop;
@@ -232,6 +236,19 @@ begin
          end;
          if not Database.Status.Is_Ok (Status) then
             Fail (3);
+         end if;
+         if Phase = "setup_batch_crash" then
+            --  Force a durable spill, then die with a second batch still in memory.
+            declare
+               Page : Database.Storage.Pages.Page;
+            begin
+               for I in 1 .. 2_048 loop
+                  Status := Database.Transactions.Allocate_Page (Tx, Database.Storage.Pages.Table_Heap_Page, Page);
+                  if not Database.Status.Is_Ok (Status) then
+                     Fail (13);
+                  end if;
+               end loop;
+            end;
          end if;
          --  The verify phase checks that no later transaction reuses its id.
          declare

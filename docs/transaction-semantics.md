@@ -8,6 +8,25 @@ The engine distinguishes read-only and read-write transactions. Concurrent
 readers are allowed while write coordination enforces the configured single
 writer behavior.
 
+## Batched writes
+
+Use `Database.Transactions.Begin_Batched_Write (DB, Tx)` for a write transaction
+that repeatedly updates the same table and index pages. Read operations on the
+writer see the latest staged image. Check every operation and the final commit
+result. A device failure may be reported at commit or when a batch fills.
+
+On unencrypted persistent handles a batch holds at most 2,048 distinct 4 KiB
+page images (8 MiB of payload plus map overhead). A repeated write replaces that
+page in the batch. Before writing any batch to the database file, the engine
+logs the first original image of each pre-existing page and the final images
+in the batch, then flushes the log. It retains one rollback image per changed
+pre-existing page for the transaction, including across batch boundaries.
+A spill does not commit the transaction. The database file still flushes before
+the commit record. A failed transaction must be rolled back.
+
+Ordinary `Begin_Write` and encrypted handles retain immediate page logging.
+The database and log formats are unchanged.
+
 ## Short transactions across processes
 
 Use `Database.Sessions.Run` for one read or conditional write on an existing

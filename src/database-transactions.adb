@@ -49,18 +49,6 @@ package body Database.Transactions is
       end Reserve_Through;
    end Id_Counter;
 
-   function Already_Saved
-     (Tx : Transaction;
-      Id : Database.Storage.Pages.Page_Id) return Boolean is
-   begin
-      for Existing of Tx.Before_Image_Ids loop
-         if Existing = Id then
-            return True;
-         end if;
-      end loop;
-      return False;
-   end Already_Saved;
-
    procedure Reset (Tx : out Transaction) is
    begin
       Tx.DB := null;
@@ -68,8 +56,9 @@ package body Database.Transactions is
       Tx.Current_Mode := Read_Only;
       Tx.Last := Database.Status.Success;
       Tx.Has_Writes := False;
-      Tx.Before_Image_Ids.Clear;
-      Tx.Before_Image_Pages.Clear;
+      Tx.Batched := False;
+      Tx.Began_Log := False;
+      Tx.Originals.Clear;
       Tx.Heap_Tails.Clear;
       Tx.Original_Page_Count := 0;
       Tx.Transaction_Id := 0;
@@ -268,6 +257,15 @@ package body Database.Transactions is
       Start (DB, Tx, Read_Write, True, Granted);
    end Begin_Write;
 
+   procedure Begin_Batched_Write (DB : in out Database.Handle; Tx : out Transaction) is
+      Granted : Boolean;
+   begin
+      Start (DB, Tx, Read_Write, True, Granted);
+      if Granted and then Tx.Current_State = Active and then not DB.File.Encrypted then
+         Tx.Batched := True;
+      end if;
+   end Begin_Batched_Write;
+
    procedure Try_Begin_Read
      (DB      : in out Database.Handle;
       Tx      : out Transaction;
@@ -283,6 +281,65 @@ package body Database.Transactions is
    begin
       Start (DB, Tx, Read_Write, False, Granted);
    end Try_Begin_Write;
+
+   --  Stage only the latest image per page. Moving the map aside makes
+   --  before-image reads see the previous durable batch, never this one.
+   function Flush_Batch (Tx : in out Transaction) return Database.Status.Result is
+      use Database.Storage.Pages;
+      F : File_Handle renames Tx.DB.File;
+      Images : Pending_Maps.Map;
+      W : Database.WAL.WAL_Handle;
+      L : Database.Log_Sequence.Log_Sequence_Number;
+      R : Database.Status.Result;
+      Original, Updated : Page;
+   begin
+      if F.Pending.Is_Empty then
+         return Database.Status.Success;
+      end if;
+      Images.Move (F.Pending);
+      R := Database.WAL.Open (W, Database.Storage.File_IO.Path (F));
+      if Database.Status.Is_Ok (R) and then not Tx.Began_Log then
+         R := Database.WAL.Append_Begin (W, Natural (Tx.Transaction_Id), Tx.Original_Page_Count, L);
+         Tx.Began_Log := Database.Status.Is_Ok (R);
+      end if;
+      for Image of Images loop
+         exit when not Database.Status.Is_Ok (R);
+         Updated.Buffer := Image;
+         declare
+            Id : constant Page_Id := Get_Id (Updated);
+         begin
+            if Natural (Id) < Tx.Original_Page_Count and then not Tx.Originals.Contains (Id) then
+               R := Database.Storage.File_IO.Read_Raw_Page (F, Id, Original);
+               exit when not Database.Status.Is_Ok (R);
+               R := Database.WAL.Append_Page_Undo (W, Natural (Tx.Transaction_Id), Original, L);
+               exit when not Database.Status.Is_Ok (R);
+               Tx.Originals.Insert (Id, Original);
+            end if;
+         end;
+         R := Database.WAL.Append_Page_Frame (W, Natural (Tx.Transaction_Id), Updated, L);
+         exit when not Database.Status.Is_Ok (R);
+         Set_Last_LSN (Updated, L);
+         Image := Updated.Buffer;
+      end loop;
+      if Database.Status.Is_Ok (R) then
+         R := Database.WAL.Flush (W);
+      end if;
+      declare
+         Closed : constant Database.Status.Result := Database.WAL.Close (W);
+      begin
+         if Database.Status.Is_Ok (R) then
+            R := Closed;
+         end if;
+      end;
+      --  Even when spilling before commit, no database write precedes its
+      --  durable undo and redo records. The commit marker is still last.
+      for Image of Images loop
+         exit when not Database.Status.Is_Ok (R);
+         Updated.Buffer := Image;
+         R := Database.Storage.File_IO.Write_Page (F, Updated);
+      end loop;
+      return R;
+   end Flush_Batch;
 
    function Write_Page
      (Tx   : in out Transaction;
@@ -312,9 +369,24 @@ package body Database.Transactions is
          return R;
       end if;
 
+      if Tx.Batched then
+         R := Validate (Page, Id, Get_Kind (Page));
+         if Database.Status.Is_Ok (R) then
+            Tx.DB.File.Pending.Include (Id, Page.Buffer);
+            if Tx.DB.File.Pending.Length >= 2_048 then
+               R := Flush_Batch (Tx);
+            end if;
+         end if;
+         if not Database.Status.Is_Ok (R) then
+            Tx.Current_State := Failed;
+         end if;
+         Tx.Last := R;
+         return R;
+      end if;
+
       --  A page the file had before the transaction keeps its first image, in memory for a rollback and in the log for
       --  recovery after a crash, which writes it back when the transaction did not finish.
-      Keep_Original := Natural (Id) < Tx.Original_Page_Count and then not Already_Saved (Tx, Id);
+      Keep_Original := Natural (Id) < Tx.Original_Page_Count and then not Tx.Originals.Contains (Id);
       if Keep_Original then
          R := Database.Storage.File_IO.Read_Page (Tx.DB.File, Id, Get_Kind (Page), Original);
          if not Database.Status.Is_Ok (R) then
@@ -363,8 +435,7 @@ package body Database.Transactions is
       end;
 
       if Keep_Original then
-         Tx.Before_Image_Ids.Append (Id);
-         Tx.Before_Image_Pages.Append (Original);
+         Tx.Originals.Insert (Id, Original);
       end if;
       declare
          Page_To_Write : Database.Storage.Pages.Page := Page;
@@ -523,6 +594,14 @@ package body Database.Transactions is
             return R;
          end if;
       end if;
+      if Tx.Batched then
+         R := Flush_Batch (Tx);
+         if not Database.Status.Is_Ok (R) then
+            Tx.Current_State := Failed;
+            Tx.Last := R;
+            return R;
+         end if;
+      end if;
       Tx.Current_State := Committing;
       R := Validate_Deferred_Constraints (Tx);
       if not Database.Status.Is_Ok (R) then
@@ -619,21 +698,21 @@ package body Database.Transactions is
          return Tx.Last;
       end if;
       Tx.Current_State := Rolling_Back;
+      if Tx.Batched then
+         Tx.DB.File.Pending.Clear;
+      end if;
       if Tx.Current_Mode = Read_Write
         and then Database.Backend (Tx.DB.all) = Database.Persistent_Backend
         and then (Tx.Has_Writes or else not Database.Catalog.Is_Saved (Tx.DB.all))
       then
-         if not Tx.Before_Image_Pages.Is_Empty then
-            for I in 0 .. Natural (Tx.Before_Image_Pages.Length) - 1 loop
-               R := Database.Storage.File_IO.Write_Page
-                 (Tx.DB.File, Tx.Before_Image_Pages.Element (I));
-               if not Database.Status.Is_Ok (R) then
-                  Tx.Current_State := Failed;
-                  Tx.Last := R;
-                  return R;
-               end if;
-            end loop;
-         end if;
+         for Original of Tx.Originals loop
+            R := Database.Storage.File_IO.Write_Page (Tx.DB.File, Original);
+            if not Database.Status.Is_Ok (R) then
+               Tx.Current_State := Failed;
+               Tx.Last := R;
+               return R;
+            end if;
+         end loop;
          if Tx.Has_Writes and then Database.Storage.File_IO.Page_Count (Tx.DB.File) > Tx.Original_Page_Count then
             R := Database.Storage.File_IO.Truncate_To_Page_Count
               (Tx.DB.File, Tx.Original_Page_Count);
@@ -646,7 +725,7 @@ package body Database.Transactions is
          --  Pages past the restored end of the file and pages freed by the transaction are gone or in use again.
          Database.Storage.Free_List.Initialize_From_File (Tx.DB.Page_Allocator, Tx.DB.File);
          R := Database.Storage.File_IO.Flush (Tx.DB.File);
-         if Database.Status.Is_Ok (R) and then Tx.Has_Writes then
+         if Database.Status.Is_Ok (R) and then Tx.Has_Writes and then (not Tx.Batched or else Tx.Began_Log) then
             R := Log_Abort (Tx);
          end if;
          if not Database.Status.Is_Ok (R) then

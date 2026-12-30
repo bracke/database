@@ -1,6 +1,5 @@
 --  Transaction lifecycle, RAII rollback, locking participation, and WAL writes.
 with Ada.Containers.Ordered_Maps;
-with Ada.Containers.Vectors;
 with Ada.Finalization;
 with Database.Status;
 with Database.Storage.Pages;
@@ -36,6 +35,14 @@ package Database.Transactions is
    --  @param DB database handle used by the operation.
    --  @param Tx transaction object that scopes the operation.
    procedure Begin_Write (DB : in out Database.Handle; Tx : out Transaction);
+
+   --  Start an exclusive write transaction that groups up to 2,048 distinct
+   --  unencrypted pages per WAL flush. I/O errors can surface at commit.
+   --  Normal write transactions and encrypted handles use immediate logging.
+   --  @param DB Database handle to lock.
+   --  @param Tx Transaction to commit or roll back after the edits.
+   procedure Begin_Batched_Write (DB : in out Database.Handle; Tx : out Transaction);
+
    --  Nonblocking read transaction start. Granted is False and Result (Tx)
    --  is Transaction_Conflict when the read lock is unavailable. A transaction
    --  in Tx that has not ended is left as it is, with Granted False and
@@ -214,12 +221,9 @@ package Database.Transactions is
 private
    --  Public type `Handle_Access`.
    type Handle_Access is access all Database.Handle;
-   --  Private page id vector used to track transaction before-images.
-   package Page_Id_Vectors is new Ada.Containers.Vectors
-     (Index_Type => Natural, Element_Type => Database.Storage.Pages.Page_Id);
-   --  Private page vector used for in-memory rollback before-images.
-   package Page_Vectors is new Ada.Containers.Vectors
-     (Index_Type => Natural, Element_Type => Database.Storage.Pages.Page);
+   --  Keep exactly one original page across all batches of a transaction.
+   package Original_Maps is new Ada.Containers.Ordered_Maps
+     (Database.Storage.Pages.Page_Id, Database.Storage.Pages.Page);
 
    --  Public type `Transaction`.
    --  Last heap page per table heap, by first page.
@@ -233,8 +237,9 @@ private
       Current_Mode        : Transaction_Mode := Read_Only;
       Last                : Database.Status.Result := Database.Status.Success;
       Has_Writes          : Boolean := False;
-      Before_Image_Ids    : Page_Id_Vectors.Vector;
-      Before_Image_Pages  : Page_Vectors.Vector;
+      Batched             : Boolean := False;
+      Began_Log           : Boolean := False;
+      Originals           : Original_Maps.Map;
       Heap_Tails          : Heap_Tail_Maps.Map;
       Original_Page_Count : Natural := 0;
       Transaction_Id      : Database.Versioning.Transaction_Id := 0;

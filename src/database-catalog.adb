@@ -41,8 +41,36 @@ package body Database.Catalog is
       Table_Id : Natural := 0;
       Row      : Database.Rows.Row;
    end record;
-   package Catalog_Row_Vectors is new Ada.Containers.Indefinite_Vectors
-     (Index_Type => Natural, Element_Type => Catalog_Row);
+   --  Preserve insertion order without moving every later row on delete.
+   package Cached_Rows_By_Id is new Ada.Containers.Ordered_Maps (Natural, Catalog_Row);
+   type Lookup_Key is record
+      Table_Id : Natural;
+      Number   : Long_Long_Integer;
+      Serial   : Natural;
+   end record;
+   function Earlier (L, R : Lookup_Key) return Boolean is
+     (if L.Table_Id /= R.Table_Id then L.Table_Id < R.Table_Id
+      elsif L.Number /= R.Number then L.Number < R.Number
+      else L.Serial < R.Serial);
+   package Lookup_Maps is new Ada.Containers.Ordered_Maps (Lookup_Key, Natural, Earlier);
+
+   --  A leading integer is only a search hint. Always compare the complete
+   --  primary key, including any remaining columns, before removing a row.
+   function First_Number (Row : Database.Rows.Row) return Long_Long_Integer is
+   begin
+      if Database.Rows.Column_Count (Row) > 0 then
+         declare
+            First : Database.Values.Value renames Row.Values (0);
+         begin
+            case First.Kind is
+               when Database.Types.Long_Integer_Value => return First.Long_Int;
+               when Database.Types.Integer_Value => return Long_Long_Integer (First.Int);
+               when others => null;
+            end case;
+         end;
+      end if;
+      return 0;
+   end First_Number;
 
    --  Cached rows per table, kept with Cached_Rows so a count needs no scan.
    package Row_Count_Maps is new Ada.Containers.Ordered_Maps (Key_Type => Natural, Element_Type => Natural);
@@ -55,7 +83,8 @@ package body Database.Catalog is
       Views                : Database.Views.View_Vectors.Vector;
       Materialized_Views   : Database.Materialized_Views.Materialized_View_Vectors.Vector;
       Full_Text_Indexes    : Database.Full_Text.Indexes.Metadata_Vectors.Vector;
-      Cached_Rows          : Catalog_Row_Vectors.Vector;
+      Cached_Rows          : Cached_Rows_By_Id.Map;
+      By_Number            : Lookup_Maps.Map;
       Row_Counts           : Row_Count_Maps.Map;
    end record;
 
@@ -189,6 +218,7 @@ package body Database.Catalog is
       State.all.Materialized_Views.Clear;
       State.all.Full_Text_Indexes.Clear;
       State.all.Cached_Rows.Clear;
+      State.By_Number.Clear;
       State.all.Row_Counts.Clear;
    end Clear;
 
@@ -1576,28 +1606,34 @@ package body Database.Catalog is
 
    procedure Register_Row (State_Key : Natural; Table_Id : Natural; Row : Database.Rows.Row) is
       State : constant Catalog_State_Access := State_For (State_Key);
+      Serial : constant Natural := (if State.Cached_Rows.Is_Empty then 0 else State.Cached_Rows.Last_Key + 1);
    begin
-      State.all.Cached_Rows.Append (Catalog_Row'(Table_Id => Table_Id, Row => Row));
+      State.Cached_Rows.Insert (Serial, Catalog_Row'(Table_Id => Table_Id, Row => Row));
+      State.By_Number.Insert ((Table_Id, First_Number (Row), Serial), Serial);
       State.all.Row_Counts.Include (Table_Id, Row_Count (State_Key, Table_Id) + 1);
    end Register_Row;
 
    procedure Remove_Row
      (State_Key : Natural; Table_Id : Natural; Schema : Database.Schema.Table_Schema; Key_Row : Database.Rows.Row) is
       State : constant Catalog_State_Access := State_For (State_Key);
+      Leading : constant Boolean := not Schema.Columns.Is_Empty and then Schema.Columns.First_Element.Primary_Key
+        and then Database.Schema.Find_Column_Id_Position (Schema, Schema.Columns.First_Element.Id) = 0;
+      Number : constant Long_Long_Integer := (if Leading then First_Number (Key_Row) else Long_Long_Integer'First);
+      Position : Lookup_Maps.Cursor := State.By_Number.Ceiling ((Table_Id, Number, 0));
    begin
-      if State.all.Cached_Rows.Length = 0 then
-         return;
-      end if;
-      for I in reverse 0 .. Natural (State.all.Cached_Rows.Length) - 1 loop
-         if State.all.Cached_Rows.Element  (I).Table_Id = Table_Id and then Same_Key (Schema,
-           State.all.Cached_Rows.Element (I).Row,
-           Key_Row)
-         then
-            State.all.Cached_Rows.Delete (I);
-            if State.all.Row_Counts.Contains (Table_Id) and then State.all.Row_Counts.Element (Table_Id) > 0 then
-               State.all.Row_Counts.Replace (Table_Id, State.all.Row_Counts.Element (Table_Id) - 1);
+      while Lookup_Maps.Has_Element (Position) loop
+         declare
+            K : constant Lookup_Key := Lookup_Maps.Key (Position);
+            Previous : Lookup_Maps.Cursor := Position;
+         begin
+            exit when K.Table_Id /= Table_Id or else (Leading and then K.Number /= Number);
+            Lookup_Maps.Next (Position);
+            if Same_Key (Schema, State.Cached_Rows (K.Serial).Row, Key_Row) then
+               State.By_Number.Delete (Previous);
+               State.Cached_Rows.Delete (K.Serial);
+               State.Row_Counts.Replace (Table_Id, State.Row_Counts.Element (Table_Id) - 1);
             end if;
-         end if;
+         end;
       end loop;
    end Remove_Row;
 

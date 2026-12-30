@@ -59,10 +59,12 @@ is
       Base : constant Natural := Header_Size + Offset;
    begin
       Buffer (Base) := Encoded_Flags (Metadata.Deleted, Metadata.Tombstone);
-      Put_U32 (Buffer, Base + 1, Metadata.Created_By_Tx);
-      Put_U32 (Buffer, Base + 5, Metadata.Created_Version);
-      Put_U32 (Buffer, Base + 9, Metadata.Deleted_By_Tx);
-      Put_U32 (Buffer, Base + 13, Metadata.Deleted_Version);
+      --  Restrict each writer to its field. The frame postcondition then
+      --  needs to inspect only those four bytes, even with assertions enabled.
+      Put_U32 (Buffer (Base + 1 .. Base + 4), Base + 1, Metadata.Created_By_Tx);
+      Put_U32 (Buffer (Base + 5 .. Base + 8), Base + 5, Metadata.Created_Version);
+      Put_U32 (Buffer (Base + 9 .. Base + 12), Base + 9, Metadata.Deleted_By_Tx);
+      Put_U32 (Buffer (Base + 13 .. Base + 16), Base + 13, Metadata.Deleted_Version);
    end Put_Metadata;
 
    function Slot_Length
@@ -78,7 +80,8 @@ is
       Offset : Natural;
       Length : Natural)
    is
+      Base : constant Natural := Header_Size + Offset + 17;
    begin
-      Put_U32 (Buffer, Header_Size + Offset + 17, Length);
+      Put_U32 (Buffer (Base .. Base + 3), Base, Length);
    end Put_Slot_Length;
 end Database.Storage.Table_Heap_Layout;

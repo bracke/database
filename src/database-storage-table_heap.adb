@@ -9,11 +9,6 @@ package body Database.Storage.Table_Heap is
    Slot_Header : constant Natural := Database.Storage.Table_Heap_Layout.Slot_Header;
    --  Flags + created tx/version + deleted tx/version + u32 length.
 
-   procedure Put_U32 (B : in out Page_Buffer; Offset : Natural; V : Natural) is
-   begin
-      Database.Storage.Table_Heap_Layout.Put_U32 (B, Offset, V);
-   end Put_U32;
-
    function Metadata_At
      (P : Page; Offset : Natural) return Database.Versioning.Row_Version_Metadata is
       Image : constant Database.Storage.Table_Heap_Layout.Slot_Metadata_Image :=
@@ -136,7 +131,7 @@ package body Database.Storage.Table_Heap is
                   Database.Versioning.New_Uncommitted
                     (Database.Transactions.Id (Tx),
                      Database.Transactions.Snapshot_Version (Tx) + 1));
-               Put_U32 (P.Buffer, Off + 17, Enc.Last);
+               Database.Storage.Table_Heap_Layout.Put_Slot_Length (P.Buffer, Used (P), Enc.Last);
                for I in 0 .. Enc.Last - 1 loop
                   P.Buffer (Off + Slot_Header + I) := Enc.Data (I);
                end loop;

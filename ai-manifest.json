@@ -43,7 +43,7 @@
     "packages": 109,
     "test_specs": 34,
     "test_bodies": 41,
-    "test_assertions_detected": 1591,
+    "test_assertions_detected": 1596,
     "registered_aunit_routines_detected": 265,
     "examples": 16,
     "spark_projects": 13

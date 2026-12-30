@@ -508,9 +508,14 @@ package body Database.Transactions is
 
       for I in 0 .. Database.Catalog.Table_Count (Database.Catalog_State_Key (Tx.DB.all)) - 1 loop
          S := Database.Catalog.Table_At (Database.Catalog_State_Key (Tx.DB.all), I);
-         Rows := Visible_Rows_For_Table (Tx, S.Table_Id);
          Checks := Database.Catalog.Check_Constraints_For_Table
            (Database.Catalog_State_Key (Tx.DB.all), S.Table_Id);
+         FKs := Database.Catalog.Foreign_Keys_For_Referencing_Table
+           (Database.Catalog_State_Key (Tx.DB.all), S.Table_Id);
+         --  Materialize rows only when a commit-time validator will consume them.
+         if not Checks.Is_Empty or else (for some FK of FKs => FK.Deferred) then
+            Rows := Visible_Rows_For_Table (Tx, S.Table_Id);
+         end if;
          if Checks.Length > 0 then
             for Row of Rows loop
                R := Database.Check_Constraints.Validate_All
@@ -521,8 +526,6 @@ package body Database.Transactions is
             end loop;
          end if;
 
-         FKs := Database.Catalog.Foreign_Keys_For_Referencing_Table
-           (Database.Catalog_State_Key (Tx.DB.all), S.Table_Id);
          for FK of FKs loop
             if FK.Deferred then
                R := Database.Catalog.Find_By_Id

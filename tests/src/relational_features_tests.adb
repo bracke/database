@@ -370,7 +370,7 @@ package body Relational_Features_Tests is
       pragma Unreferenced (T);
       DB                      : Database.Handle;
       Tx                      : Database.Transactions.Transaction;
-      Parent_S, Child_S       : Database.Schema.Table_Schema;
+      Parent_S, Child_S, Later : Database.Schema.Table_Schema;
       Child_Cols, Parent_Cols : Database.Foreign_Keys.Column_Id_Vectors.Vector;
       FK                      : Database.Foreign_Keys.Foreign_Key_Definition;
       Res                     : Database.Status.Result;
@@ -394,6 +394,7 @@ package body Relational_Features_Tests is
         (Child_S, "parent_id", Database.Types.Integer_Value, False, False);
       Res := People.Register (DB, Parent_S);
       Assert (Database.Status.Is_Ok (Res), "register parent failed");
+      Later := Child_S;
       Res := Children.Register (DB, Child_S);
       Assert (Database.Status.Is_Ok (Res), "register child failed");
       Child_Cols.Append (1);
@@ -419,6 +420,23 @@ package body Relational_Features_Tests is
       Assert (Database.Status.Is_Ok (Res), "valid foreign key insert failed");
       Res := Database.Transactions.Commit (Tx);
       Assert (Database.Status.Is_Ok (Res), "commit failed");
+
+      --  This table has no CHECK constraints. Its deferred foreign key alone
+      --  must cause the commit to inspect its rows.
+      Later.Name := Ada.Strings.Wide_Wide_Unbounded.To_Unbounded_Wide_Wide_String ("later_children");
+      Res := Children.Register (DB, Later);
+      Assert (Database.Status.Is_Ok (Res), "register deferred child failed");
+      FK := Database.Foreign_Keys.Create
+        ("fk_later_parent", Later.Table_Id, Parent_S.Table_Id, Child_Cols, Parent_Cols, Deferred => True);
+      Res := Database.Catalog.Add_Foreign_Key (DB, FK);
+      Assert (Database.Status.Is_Ok (Res), "add deferred foreign key failed");
+      Database.Transactions.Begin_Write (DB, Tx);
+      Res := Children.Insert (Tx, DB, Later, (Id => 3, Parent_Id => 999));
+      Assert (Database.Status.Is_Ok (Res), "deferred foreign key fired before commit");
+      Res := Database.Transactions.Commit (Tx);
+      Assert (Res.Code = Database.Status.Constraint_Error, "commit accepted an orphan row");
+      Res := Database.Transactions.Rollback (Tx);
+      Assert (Database.Status.Is_Ok (Res), "rollback after deferred foreign key failure failed");
       Database.Close (DB);
    end Foreign_Key_Is_Enforced_By_Table_Insert;
 

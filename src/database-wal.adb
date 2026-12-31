@@ -37,7 +37,7 @@ package body Database.WAL is
    with Import, Convention => C, External_Name => "close";
 
    function C_Fsync (FD : Interfaces.C.int) return Interfaces.C.int
-   with Import, Convention => C, External_Name => "fsync";
+   with Import, Convention => C, External_Name => "database_posix_fsync";
 
    function Native (Path : Wide_Wide_String) return String is
    begin

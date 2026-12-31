@@ -52,19 +52,22 @@ int database_posix_fsync(int fd)
     return FlushFileBuffers(handle) ? 0 : -1;
 }
 
-/* flock's operations (LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8) on the
-   whole file, through LockFileEx. */
+/* flock's operations (LOCK_SH 1, LOCK_EX 2, LOCK_NB 4, LOCK_UN 8) through
+   LockFileEx. Windows byte-range locks are mandatory: a lock over the data
+   would stop this process's own file handles from writing pages. So, as
+   flock is advisory, one byte far past any data stands for the whole file. */
 int database_posix_flock(int fd, int operation)
 {
     HANDLE handle = (HANDLE)_get_osfhandle(fd);
-    OVERLAPPED whole = {0};
+    OVERLAPPED marker = {0};
     DWORD flags = 0;
 
     if (handle == INVALID_HANDLE_VALUE) {
         return -1;
     }
+    marker.OffsetHigh = 0x7FFFFFFF;
     if (operation & 8) {
-        return UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &whole) ? 0 : -1;
+        return UnlockFileEx(handle, 0, 1, 0, &marker) ? 0 : -1;
     }
     if (operation & 2) {
         flags |= LOCKFILE_EXCLUSIVE_LOCK;
@@ -72,7 +75,7 @@ int database_posix_flock(int fd, int operation)
     if (operation & 4) {
         flags |= LOCKFILE_FAIL_IMMEDIATELY;
     }
-    return LockFileEx(handle, flags, 0, MAXDWORD, MAXDWORD, &whole) ? 0 : -1;
+    return LockFileEx(handle, flags, 0, 1, 0, &marker) ? 0 : -1;
 }
 
 #else

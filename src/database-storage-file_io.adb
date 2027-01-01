@@ -939,7 +939,6 @@ package body Database.Storage.File_IO is
          return Database.Status.Failure (Database.Status.IOError, "truncate failed");
    end Truncate_To_Page_Count;
 
-
    function Read_Page
      (F    : in out File_Handle;
       Id   : Page_Id;
